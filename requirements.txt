@@ -1,0 +1,7 @@
+google-genai>=1.0.0
+SpeechRecognition>=3.10
+gTTS>=2.5
+sounddevice>=0.4.6
+numpy>=1.26
+pygame-ce>=2.4
+python-dotenv>=1.0

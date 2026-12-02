@@ -1,0 +1,14 @@
+# secrets: your API key lives here
+.env
+
+# local environment and caches
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# personal data: learned memory, conversation log, exported datasets
+data/
+
+# offline speech models (large downloads)
+models/
