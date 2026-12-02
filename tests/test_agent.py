@@ -48,7 +48,7 @@ class FakeTTS:
 
 
 class FakeSTT:
-    def __init__(self, language, silence):
+    def __init__(self, language, silence, *a):
         self.language, self.last_language = language, "en"
         self.alternatives: dict[str, str] = {}
         self.threshold = 400.0

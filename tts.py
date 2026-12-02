@@ -149,7 +149,7 @@ class TextToSpeech:
         """
         self.interrupted = False
         self.current_text = ""   # what the agent has said so far (barge-in echo check)
-        self._interrupt = interrupt
+        self._interrupt = interrupt or threading.Event()  # cancel() can set it too
         audio_q: queue.Queue = queue.Queue()
         full: list[str] = []
         errors: list[BaseException] = []
@@ -216,6 +216,12 @@ class TextToSpeech:
         return "".join(full)
 
     # ---------- playback ----------
+    def cancel(self) -> None:
+        """Stop the reply being spoken now (e.g. a Stop button)."""
+        if self._interrupt is not None:
+            self._interrupt.set()
+        self.stop()
+
     def duck(self, on: bool) -> None:
         """Lower the volume while checking whether the user is talking over the agent."""
         if self._pygame:

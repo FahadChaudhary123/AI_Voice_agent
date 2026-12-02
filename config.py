@@ -33,11 +33,24 @@ class Config:
     follow_up_seconds: float = 8.0
     barge_in: bool = True
     live_search: bool = True
+    stt_engine: str = "google"
+    whisper_model: str = "small"
 
 
 def _language() -> str:
     lang = os.getenv("LANGUAGE", "auto").strip().lower()
     return lang if lang in ("en", "ur", "auto") else "auto"
+
+
+def _stt_engine() -> str:
+    engine = os.getenv("STT_ENGINE", "google").strip().lower()
+    if engine == "whisper":
+        from whisper_engine import available
+        if not available():
+            print("  · STT_ENGINE=whisper but faster-whisper isn't installed "
+                  "(pip install -r requirements-offline.txt). Using Google for now.")
+            return "google"
+    return engine if engine in ("google", "whisper") else "google"
 
 
 def load_config() -> Config:
@@ -69,4 +82,6 @@ def load_config() -> Config:
         follow_up_seconds=float(os.getenv("FOLLOW_UP_SECONDS", "8")),
         barge_in=_bool("BARGE_IN", True),
         live_search=_bool("LIVE_SEARCH", True),
+        stt_engine=_stt_engine(),
+        whisper_model=os.getenv("WHISPER_MODEL", "small").strip(),
     )

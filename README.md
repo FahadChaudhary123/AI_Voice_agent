@@ -12,9 +12,18 @@ copy .env.example .env      # then put your GEMINI_API_KEY in .env
 python agent.py             # or: python agent.py --mode continuous
 ```
 
-After setup you can start it with `run.bat` (or `run.bat continuous`, `run.bat ptt`).
+After setup you can start it with `run.bat` (or `run.bat continuous`, `run.bat ptt`), or open the desktop window with `run_gui.bat`.
 
 Get a key at https://aistudio.google.com/apikey. Speech recognition (Google Web Speech) and gTTS both need an internet connection.
+
+## Desktop window
+
+`run_gui.bat` (or `python gui.py`) opens a window instead of the terminal:
+- Mode buttons, a language menu, **Stop speaking** and **Mute voice**.
+- A status dot (Ready / Listening / Recording / Thinking / Speaking) and a microphone level meter.
+- The chat, with Urdu shown right to left. Tk draws words left to right, so the window lays out Urdu lines itself.
+- In push-to-talk mode, hold the **Hold to talk** button while you speak.
+- Typing works in every mode, including commands such as `/facts`.
 
 ## Modes
 
@@ -44,6 +53,20 @@ The microphone also hears the agent's own voice, so detection has two steps. Fir
 - Typed Roman Urdu ("aap kaise hain") gets a reply in Urdu script.
 - Each sentence is spoken with the English or Urdu gTTS voice, depending on its script.
 - If you only ever speak one language, setting `en` or `ur` is the most accurate.
+
+## Offline speech recognition (Whisper)
+
+Set `STT_ENGINE=whisper` to recognise speech on your computer with [faster-whisper](https://github.com/SYSTRAN/faster-whisper) instead of Google:
+
+```powershell
+pip install -r requirements-offline.txt
+```
+
+The model (`WHISPER_MODEL`) downloads once into `models/`. After that, no audio leaves your computer. Gemini and gTTS still need the internet.
+
+It is slower. On a laptop CPU, the base model took about 1.7 s per phrase with the language set (`LANGUAGE=en` or `ur`) and about 3.3 s on `auto`, against roughly 1 s for Google. `small` is about three times slower than `base` but much better at Urdu. Whisper often labels spoken Urdu as Hindi, so in auto mode the agent re-transcribes those phrases as Urdu.
+
+Interrupting the agent also waits for Whisper, so it takes longer than with Google.
 
 ## Live information
 
@@ -86,6 +109,8 @@ This needs a Google Cloud project with billing and `gcloud auth application-defa
 - `tts.py`: gTTS synthesis sentence by sentence, and playback (pygame; falls back to Windows MCI)
 - `language.py`, `wake.py`: language handling and wake-word matching
 - `tools.py`: live-information tools Gemini can call (weather), and the current date/time
+- `gui.py`, `ui.py`: the desktop window, and the console/window output interface
+- `whisper_engine.py`: offline speech recognition
 - `learning.py`: learned facts and examples, retrieval, dataset export
 - `tune_vertex.py`: Vertex AI supervised fine-tuning job
 - `config.py`: settings from `.env`

@@ -19,6 +19,7 @@ from language import LANGS, NAMES as LANG_NAMES, both_readings_note
 from learning import LearningMemory
 from stt import BargeInMonitor, EchoGate, SpeechToText, STTError
 from tts import TextToSpeech
+from ui import ConsoleUI
 from wake import WakeWord
 
 MODES = ("text", "ptt", "continuous")
@@ -54,7 +55,8 @@ VOICE_QUIT = re.compile(r"^(goodbye|good bye|bye|stop listening|exit|quit)\.?$",
 
 
 class VoiceAgent:
-    def __init__(self, mode: str):
+    def __init__(self, mode: str, ui=None):
+        self.ui = ui or ConsoleUI()
         self.cfg = load_config()
         self.mode = mode if mode in MODES else self.cfg.default_mode
         if self.mode not in MODES:
@@ -67,7 +69,8 @@ class VoiceAgent:
         self.brain.live_search = self.cfg.live_search
         self.brain.on_tool = self._on_tool
         self.tts = TextToSpeech(self.cfg.tts_tld)
-        self.stt = SpeechToText(self.cfg.language, self.cfg.silence_seconds)
+        self.stt = SpeechToText(self.cfg.language, self.cfg.silence_seconds,
+                                self.cfg.stt_engine, self.cfg.whisper_model)
         self.wake = WakeWord(self.cfg.wake_word)
         self.barge_in = self.cfg.barge_in
         self.echo_gate: EchoGate | None = None
@@ -77,28 +80,34 @@ class VoiceAgent:
         self.last_turn: tuple[str, str] | None = None
         self.recent_turns: list[tuple[str, str]] = []
         self._calibrated = False
+        self._reported_model = self.cfg.model
 
     # ---------- output ----------
     def _speaking(self) -> bool:
         return self.tts.enabled and (self.mode != "text" or self.cfg.speak_in_text_mode)
 
     def say(self, text: str, force_voice: bool = False) -> None:
-        print(f"Agent> {text}")
+        self.ui.say(text)
         if self._speaking() or force_voice:
+            self.ui.status("speaking")
             self.tts.speak(text)
+            self.ui.status("idle")
 
     def _on_tool(self, name: str, args: dict) -> None:
-        if name == "get_weather":
-            print(f"(checking the weather for {args.get('city', '?')}...) ", end="", flush=True)
+        self.ui.tool(name, args)
 
     def info(self, text: str) -> None:
-        print(f"  · {text}")
+        self.ui.info(text)
+
+    def banner(self) -> str:
+        stt = "Google" if self.cfg.stt_engine == "google" else f"offline Whisper {self.cfg.whisper_model}"
+        return (f"Voice AI agent ready ({self.cfg.model}, language: {LANG_NAMES[self.cfg.language]}, "
+                f"speech recognition: {stt}).")
 
     # ---------- main loop ----------
     def run(self) -> None:
         self.brain.warm_up()
-        print(f"Voice AI agent ready ({self.cfg.model}, language: {LANG_NAMES[self.cfg.language]}). "
-              "Type /help for commands.")
+        print(self.banner() + " Type /help for commands.")
         learned = len(self.memory.facts()), len(self.memory.data["examples"])
         if any(learned):
             self.info(f"Loaded {learned[0]} learned facts and {learned[1]} learned examples.")
@@ -135,14 +144,22 @@ class VoiceAgent:
         if line:
             self.handle(line, spoken=False)
             return
-        text = self.stt.record_push_to_talk()
+        self.ptt_record()
+
+    def ptt_record(self, stop_event: threading.Event | None = None) -> None:
+        """Record until Enter (console) or until stop_event is set (window), then answer."""
+        self.ui.status("recording")
+        try:
+            text = self.stt.record_push_to_talk(stop_event=stop_event)
+        finally:
+            self.ui.status("idle")
         if not text:
             self.info("Didn't catch that. Try again.")
             return
-        print(f"You (voice)> {text}")
+        self.ui.user(text, voice=True)
         self.handle(text, spoken=True)
 
-    def continuous_step(self) -> None:
+    def continuous_step(self, stop_event: threading.Event | None = None) -> None:
         if not self._calibrated:
             self.info("Calibrating for background noise. Stay quiet for a second...")
             self.stt.calibrate()
@@ -153,9 +170,14 @@ class VoiceAgent:
             else:
                 self.echo_gate.floor = floor
             how = f"Say '{self.wake.phrase}' first" if self.wake.enabled else "Just speak"
-            self.info(f"Listening. {how}. (Ctrl+C for text mode, say 'goodbye' to quit)")
+            keys = " (Ctrl+C for text mode, say 'goodbye' to quit)" if getattr(self.ui, "console", False) else ""
+            self.info(f"Listening. {how}.{keys}")
         frames, self.pending_frames = self.pending_frames, None
-        text = self.stt.listen_utterance(initial_frames=frames)
+        self.ui.status("listening")
+        try:
+            text = self.stt.listen_utterance(initial_frames=frames, stop_event=stop_event)
+        finally:
+            self.ui.status("idle")
         if not text:
             return
         if self.wake.enabled and time.time() > self.awake_until:
@@ -166,7 +188,7 @@ class VoiceAgent:
                 self.say("Yes?")
                 self.awake_until = time.time() + self.cfg.follow_up_seconds
                 return
-        print(f"\nYou (voice)> {text}")
+        self.ui.user(text, voice=True)
         self.handle(text, spoken=True)
         self.awake_until = time.time() + self.cfg.follow_up_seconds
 
@@ -177,7 +199,7 @@ class VoiceAgent:
             heard, rest = self.wake.match(cand)
             if heard:
                 return rest
-        print(f"  · (heard \"{text}\" without the wake word; ignoring)")
+        self.info(f"(heard \"{text}\" without the wake word; ignoring)")
         return None
 
     # ---------- mode switching ----------
@@ -185,6 +207,7 @@ class VoiceAgent:
         self.mode = mode
         if mode == "continuous":
             self._calibrated = False
+        self.ui.mode_changed(mode)
         msg = f"Switched to {MODE_NAMES[mode]}."
         if announce:
             self.say(msg)
@@ -207,10 +230,17 @@ class VoiceAgent:
         self.converse(text, note)
 
     def converse(self, text: str, note: str | None = None) -> None:
-        def show(piece: str) -> None:
-            print(piece, end="", flush=True)
+        started = False
 
-        print("Agent> ", end="", flush=True)
+        def show(piece: str) -> None:
+            nonlocal started
+            if not started:
+                started = True
+                self.ui.status("speaking" if self._speaking() else "idle")
+            self.ui.agent_piece(piece)
+
+        self.ui.status("thinking")
+        self.ui.agent_start()
         monitor = None
         try:
             stream = self.brain.ask_stream(text, note)
@@ -223,13 +253,14 @@ class VoiceAgent:
             else:
                 reply = "".join(show(p) or p for p in stream)
         except Exception as e:  # network / quota / safety errors
-            print()
+            self.ui.agent_end()
             self.info(f"Gemini error: {e}")
             return
         finally:
             if monitor:
                 monitor.stop()
-        print()
+            self.ui.status("idle")
+        self.ui.agent_end()
         reply = reply.strip()
         if not reply:
             return
@@ -237,8 +268,12 @@ class VoiceAgent:
             self.info("(interrupted, listening)")
             self.pending_frames = monitor.frames  # carry on recording what the user is saying
             self.brain.remember(text, reply + " [interrupted by the user]")
-        if self.brain.last_model != self.brain.model:
-            self.info(f"(answered by fallback model {self.brain.last_model})")
+        if self.brain.last_model != self._reported_model:  # say so only when the model changes
+            if self.brain.last_model == self.brain.model:
+                self.info(f"(back to {self.brain.model})")
+            else:
+                self.info(f"({self.brain.model} is unavailable or slow; using {self.brain.last_model} for now)")
+            self._reported_model = self.brain.last_model
         self.last_turn = (text, reply)
         self.memory.log_turn(text, reply, self.mode)
         self.recent_turns.append((text, reply))
@@ -254,7 +289,7 @@ class VoiceAgent:
             try:
                 for fact in self.brain.extract_facts(turns):
                     if self.memory.add_fact(fact, source="auto"):
-                        print(f"\n  · Learned: {fact}")
+                        self.info(f"Learned: {fact}")
             except Exception:
                 pass  # background learning is best-effort
         threading.Thread(target=work, daemon=True).start()
@@ -296,7 +331,7 @@ class VoiceAgent:
         if cmd in ("/quit", "/exit"):
             self.running = False
         elif cmd == "/help":
-            print(HELP)
+            self.ui.block(HELP)
         elif cmd == "/mode":
             if arg in MODES:
                 self.switch_mode(arg)
@@ -332,12 +367,10 @@ class VoiceAgent:
         elif cmd == "/facts":
             facts = self.memory.facts()
             exs = self.memory.data["examples"]
-            print(f"Learned facts ({len(facts)}):")
-            for f in facts:
-                print(f"  - {f}")
-            print(f"Learned examples ({len(exs)}):")
-            for e in exs:
-                print(f"  [{e['source']}] {e['user'][:60]!r} -> {e['assistant'][:60]!r}")
+            lines = [f"Learned facts ({len(facts)}):"] + [f"  - {f}" for f in facts]
+            lines += [f"Learned examples ({len(exs)}):"]
+            lines += [f"  [{e['source']}] {e['user'][:60]!r} -> {e['assistant'][:60]!r}" for e in exs]
+            self.ui.block("\n".join(lines))
         elif cmd == "/export":
             out = self.cfg.data_dir / "finetune_dataset.jsonl"
             n = self.memory.export_jsonl(out, SYSTEM_PROMPT, include_log=(arg == "--all"))

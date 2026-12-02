@@ -1,4 +1,7 @@
-"""Speech-to-text: microphone capture (sounddevice) + recognition (SpeechRecognition).
+"""Speech-to-text: microphone capture (sounddevice) + recognition.
+
+Recognition engine (STT_ENGINE): "google" (SpeechRecognition's free Google Web
+Speech API, needs internet) or "whisper" (offline, see whisper_engine.py).
 
 sounddevice is used instead of PyAudio because it installs cleanly on every
 platform/Python version. Audio is handed to SpeechRecognition as raw PCM.
@@ -36,13 +39,21 @@ def _rms(block: np.ndarray) -> float:
 
 
 class SpeechToText:
-    def __init__(self, language: str = "en", silence_seconds: float = 0.7):
+    def __init__(self, language: str = "en", silence_seconds: float = 0.7,
+                 engine: str = "google", whisper_model: str = "small"):
         self.language = language          # en | ur | auto
+        self.engine = engine              # google | whisper
+        self.whisper = None
+        if engine == "whisper":
+            from whisper_engine import WhisperEngine
+            self.whisper = WhisperEngine(whisper_model)
+            self.whisper.load_async()     # load while the user gets ready
         self.last_language = "en" if language == "auto" else language
         self.alternatives: dict[str, str] = {}  # per-language text of the last phrase
         self.silence_seconds = silence_seconds
         self.recognizer = sr.Recognizer()
         self.ambient = 300.0  # updated by calibrate()
+        self.level = 0.0      # latest microphone level (for a level meter)
         self._pool = ThreadPoolExecutor(max_workers=2)
 
     # ---------- helpers ----------
@@ -66,7 +77,23 @@ class SpeechToText:
         top = res["alternative"][0]
         return top.get("transcript", ""), top.get("confidence")
 
+    def readings(self, audio: sr.AudioData, strict: bool = False) -> list[str]:
+        """Every non-empty recognition of the audio (one per language for Google in
+        auto mode). Used to check whether an interruption is real."""
+        if self.whisper:
+            text, _ = self.whisper.transcribe(np.frombuffer(audio.get_raw_data(), np.int16),
+                                              self.language, strict=strict)
+            return [text] if text else []
+        langs = ["en", "ur"] if self.language == "auto" else [self.language]
+        return [t for t, _ in (self._recognize(audio, lang) for lang in langs) if t]
+
     def transcribe(self, audio: sr.AudioData) -> str:
+        if self.whisper:
+            text, lang = self.whisper.transcribe(np.frombuffer(audio.get_raw_data(), np.int16), self.language)
+            self.alternatives = {lang: text} if text else {}
+            if text:
+                self.last_language = lang
+            return text
         langs = ["en", "ur"] if self.language == "auto" else [self.language]
         futures = {lang: self._pool.submit(self._recognize, audio, lang) for lang in langs}
         results = {lang: f.result() for lang, f in futures.items()}
@@ -106,6 +133,7 @@ class SpeechToText:
                 block, _ = stream.read(BLOCK)
                 block = block[:, 0].copy()
                 level = _rms(block)
+                self.level = level
 
                 if not speaking:
                     pre_roll.append(block)
@@ -135,18 +163,22 @@ class SpeechToText:
         return self.transcribe(self._to_audio(frames))
 
     # ---------- push-to-talk mode ----------
-    def record_push_to_talk(self, max_seconds: float = 60.0) -> str:
-        """Record from now until the user presses Enter, then transcribe."""
+    def record_push_to_talk(self, max_seconds: float = 60.0, stop_event: threading.Event | None = None) -> str:
+        """Record from now until the user presses Enter (or stop_event is set), then transcribe."""
         frames: list[np.ndarray] = []
         max_blocks = int(max_seconds / BLOCK_SECONDS)
 
         def callback(indata, _frames, _time, _status):
             if len(frames) < max_blocks:
                 frames.append(indata[:, 0].copy())
+                self.level = _rms(frames[-1])
 
         with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16",
                             blocksize=BLOCK, callback=callback):
-            input("  🔴 Recording... press Enter to stop.")
+            if stop_event is not None:
+                stop_event.wait(max_seconds)
+            else:
+                input("  🔴 Recording... press Enter to stop.")
 
         if not frames or len(frames) < 5:
             return ""
@@ -250,17 +282,14 @@ class BargeInMonitor:
 
     def _verify(self, frames: list[np.ndarray]) -> str | None:
         """The recognised text if this is the user talking, None if it was echo."""
-        audio = self.stt._to_audio(frames)
-        langs = ["en", "ur"] if self.stt.language == "auto" else [self.stt.language]
-        for lang in langs:
-            try:
-                text, _ = self.stt._recognize(audio, lang)
-            except STTError:
-                return None
-            if text and not is_echo(text, self.agent_text()):
+        try:
+            readings = self.stt.readings(self.stt._to_audio(frames), strict=True)
+        except Exception:  # STTError, or Whisper failing to load
+            return None
+        for text in readings:
+            if not is_echo(text, self.agent_text()):
                 return text
-            if text:
-                self.rejected.append(text)
+            self.rejected.append(text)
         return None
 
     def _run(self) -> None:
