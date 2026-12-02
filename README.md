@@ -64,7 +64,9 @@ pip install -r requirements-offline.txt
 
 The model (`WHISPER_MODEL`) downloads once into `models/`. After that, no audio leaves your computer. Gemini and gTTS still need the internet.
 
-It is slower. On a laptop CPU, the base model took about 1.7 s per phrase with the language set (`LANGUAGE=en` or `ur`) and about 3.3 s on `auto`, against roughly 1 s for Google. `small` is about three times slower than `base` but much better at Urdu. Whisper often labels spoken Urdu as Hindi, so in auto mode the agent re-transcribes those phrases as Urdu.
+It is slower than Google (about 1 s). Measured on a laptop CPU (Intel 11th gen, no GPU) with the `small` model: about 1.9 s per phrase with the language set (`LANGUAGE=en` or `ur`), and about 3.6 s on `auto`, because detecting the language runs the model twice.
+- `small` (the default) handled Urdu far better than `base`, which heard Urdu as English, and was hardly slower. Use `small` or larger.
+- Whisper often labels spoken Urdu as Hindi, so in auto mode the agent re-transcribes those phrases as Urdu.
 
 Interrupting the agent also waits for Whisper, so it takes longer than with Google.
 
