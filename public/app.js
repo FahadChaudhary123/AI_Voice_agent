@@ -1,0 +1,657 @@
+// Voice assistant: browser side.
+// Listening uses the browser's speech recognition (Chrome / Edge); thinking and
+// the voice come from the server (/api/chat = Gemini, /api/tts = gTTS).
+// Learned memory is kept in this browser's localStorage and sent with each request.
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const STT_CODES = { en: "en-US", ur: "ur-PK" };
+const LANG_NAMES = { en: "English", ur: "Urdu", auto: "English + Urdu" };
+const AUTO_LEARN_EVERY = 6;
+const FOLLOW_UP_MS = 8000;
+const MAX_HISTORY = 24;
+
+// ---------------------------------------------------------------- storage
+const store = {
+  get(key, fallback) {
+    try { const v = localStorage.getItem("va." + key); return v === null ? fallback : JSON.parse(v); }
+    catch { return fallback; }
+  },
+  set(key, value) { try { localStorage.setItem("va." + key, JSON.stringify(value)); } catch { /* private mode */ } },
+};
+
+const settings = Object.assign(
+  { mode: "text", language: "auto", muted: false, wakeOn: false, wakePhrase: "hey assistant" },
+  store.get("settings", {}));
+const memory = Object.assign({ facts: [], examples: [] }, store.get("memory", {}));
+let accessCode = store.get("code", "");
+
+const state = {
+  history: [],          // [{role: "user"|"model", text}]
+  recentTurns: [],      // [[user, assistant]] since the last auto-learn
+  turnsSinceLearn: 0,
+  lastExchange: null,   // {user, assistant, el}
+  lastLang: "en",       // language used last, for listening in auto mode
+  busy: false,          // waiting for Gemini
+  abort: null,
+  followUpUntil: 0,
+};
+
+// ---------------------------------------------------------------- text helpers
+const ARABIC = /[؀-ۿݐ-ݿﭐ-﷿ﹰ-﻿]/g;
+const LATIN = /[A-Za-z]/g;
+function scriptLanguage(text) {
+  return (text.match(ARABIC) || []).length > (text.match(LATIN) || []).length ? "ur" : "en";
+}
+const TOKEN = /[\p{L}\p{N}']+/gu;
+const STOP = new Set("the a an is are to of and or in on for it i you me my what how do does can please that this".split(" "));
+const tokens = (t) => new Set((t.toLowerCase().match(TOKEN) || []).filter((w) => !STOP.has(w)));
+
+function charRatio(a, b) {  // 1 - normalised edit distance
+  a = a.toLowerCase(); b = b.toLowerCase();
+  if (!a.length && !b.length) return 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return 1 - prev[b.length] / Math.max(a.length, b.length);
+}
+function similarity(a, b) {
+  const ta = tokens(a), tb = tokens(b);
+  const inter = [...ta].filter((w) => tb.has(w)).length;
+  const union = new Set([...ta, ...tb]).size;
+  return 0.7 * (union ? inter / union : 0) + 0.3 * charRatio(a.slice(0, 200), b.slice(0, 200));
+}
+
+// The agent's own words heard back through the mic are not an interruption.
+function isEcho(heard, agentText) {
+  const words = heard.toLowerCase().match(TOKEN) || [];
+  if (!words.length) return true;
+  const spoken = new Set(agentText.toLowerCase().match(TOKEN) || []);
+  return words.filter((w) => spoken.has(w)).length / words.length >= 0.6;
+}
+
+function wakeMatch(text) {
+  const words = (s) => s.toLowerCase().match(/[\p{L}\p{N}']+/gu) || [];
+  const phrase = words(settings.wakePhrase).join(" ");
+  if (!phrase) return { heard: true, rest: text.trim() };
+  const heardWords = words(text);
+  const k = phrase.split(" ").length;
+  let best = 0, bestN = 0;
+  for (let n = Math.max(1, k - 1); n <= k + 1 && n <= heardWords.length; n++) {
+    const score = charRatio(heardWords.slice(0, n).join(" "), phrase);
+    if (score > best) { best = score; bestN = n; }
+  }
+  if (best < 0.75) return { heard: false, rest: "" };
+  const pieces = [...text.matchAll(/[\p{L}\p{N}']+/gu)];
+  const end = pieces[bestN - 1].index + pieces[bestN - 1][0].length;
+  return { heard: true, rest: text.slice(end).replace(/^[\s,.!?;:-]+/, "").trim() };
+}
+
+function clockText() {
+  const d = new Date();
+  const off = -d.getTimezoneOffset() / 60;
+  const s = d.toLocaleString("en-GB", { weekday: "long", day: "2-digit", month: "long", year: "numeric",
+    hour: "2-digit", minute: "2-digit", hour12: true });
+  return `${s} (UTC${off >= 0 ? "+" : ""}${off})`;
+}
+
+// ---------------------------------------------------------------- server calls
+async function api(path, body, signal) {
+  const res = await fetch(path, {
+    method: "POST", signal,
+    headers: { "Content-Type": "application/json", "X-Access-Code": accessCode },
+    body: JSON.stringify(body || {}),
+  });
+  if (res.status === 401) {
+    await askForCode();
+    return api(path, body, signal);
+  }
+  return res;
+}
+
+let codePromise = null;
+function askForCode(wrong = false) {
+  if (codePromise) return codePromise;
+  const dlg = $("codeDialog");
+  $("codeError").hidden = !accessCode && !wrong;
+  codePromise = new Promise((resolve) => {
+    $("codeForm").onsubmit = async (e) => {
+      e.preventDefault();
+      accessCode = $("codeInput").value.trim();
+      const res = await fetch("/api/ping", { method: "POST", headers: { "X-Access-Code": accessCode } });
+      if (res.status === 401) { $("codeError").hidden = false; $("codeInput").select(); return; }
+      store.set("code", accessCode);
+      dlg.close(); codePromise = null; resolve();
+    };
+  });
+  dlg.showModal();
+  return codePromise;
+}
+
+// ---------------------------------------------------------------- speaking
+const MIN_FIRST_CHUNK = 12, MIN_CHUNK = 40, MAX_CHUNK = 220;
+function takeChunk(buf, first) {
+  const min = first ? MIN_FIRST_CHUNK : MIN_CHUNK;
+  const re = /[.!?;:۔؟](?=\s)|\n/g;
+  let m;
+  while ((m = re.exec(buf))) {
+    const end = m.index + m[0].length;
+    if (end >= min) return [buf.slice(0, end), buf.slice(end)];
+  }
+  if (buf.length > MAX_CHUNK) {
+    const cut = Math.max(buf.lastIndexOf(", ", MAX_CHUNK), buf.lastIndexOf(" ", MAX_CHUNK));
+    if (cut > 0) return [buf.slice(0, cut + 1), buf.slice(cut + 1)];
+  }
+  return null;
+}
+const cleanForSpeech = (t) => t.replace(/```[\s\S]*?```/g, " (code omitted) ").replace(/[*_`#>|]/g, "")
+  .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/\s+/g, " ").trim();
+
+const speaker = {
+  audio: new Audio(),
+  buf: "", first: true, queue: [], playing: false, gen: 0, spoken: "",
+  begin() { this.cancel(); this.buf = ""; this.first = true; this.spoken = ""; },
+  feed(piece) {
+    if (settings.muted) return;
+    this.buf += piece;
+    let c;
+    while ((c = takeChunk(this.buf, this.first))) { this.buf = c[1]; this.first = false; this.enqueue(c[0]); }
+  },
+  end() { if (!settings.muted && this.buf.trim()) this.enqueue(this.buf); this.buf = ""; },
+  say(text) { this.begin(); this.feed(text); this.end(); },
+  enqueue(text) {
+    text = cleanForSpeech(text);
+    if (!text) return;
+    const gen = this.gen;
+    const audioUrl = api("/api/tts", { text })
+      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error("voice unavailable"))))
+      .then((b) => URL.createObjectURL(b));
+    audioUrl.catch(() => {});
+    this.queue.push({ text, audioUrl, gen });
+    if (!this.playing) this.next();
+  },
+  async next() {
+    const item = this.queue.shift();
+    if (!item) { this.playing = false; updateStatus(); onSpeechDone(); return; }
+    this.playing = true; updateStatus();
+    let url;
+    try { url = await item.audioUrl; } catch { if (item.gen === this.gen) this.next(); return; }
+    if (item.gen !== this.gen) { URL.revokeObjectURL(url); return; }
+    this.spoken += " " + item.text;
+    this.audio.src = url;
+    this.audio.onended = this.audio.onerror = () => { URL.revokeObjectURL(url); if (item.gen === this.gen) this.next(); };
+    try { await this.audio.play(); } catch { URL.revokeObjectURL(url); if (item.gen === this.gen) this.next(); }
+  },
+  cancel() {
+    this.gen++; this.queue = []; this.buf = "";
+    this.audio.pause(); this.audio.removeAttribute("src");
+    if (this.playing) { this.playing = false; updateStatus(); }
+  },
+  get active() { return this.playing || this.queue.length > 0; },
+};
+
+// Browsers only allow sound after the first click/tap; play nothing once to unlock it.
+document.addEventListener("pointerdown", () => {
+  const a = speaker.audio;
+  a.src = "data:audio/mp3;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjU4Ljc2LjEwMAAAAAAAAAAAAAAA//tQAAAAAAAAAAAAAAAAAAAAAAAASW5mbwAAAA8AAAACAAACcQCAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA//////////////////////////////////////////////////////////////////8AAAAATGF2YzU4LjEzAAAAAAAAAAAAAAAAJAAAAAAAAAAAAnGMHkkIAAAAAAAAAAAAAAAAAAAA";
+  a.play().catch(() => {}).finally(() => { if (!speaker.playing) a.removeAttribute("src"); });
+}, { once: true });
+
+function onSpeechDone() {
+  if (settings.mode === "continuous" && settings.wakeOn) state.followUpUntil = Date.now() + FOLLOW_UP_MS;
+}
+
+// ---------------------------------------------------------------- chat view
+const chat = $("chat");
+function addMsg(kind, text = "", { voice = false } = {}) {
+  const el = document.createElement("div");
+  el.className = "msg " + kind;
+  if (kind === "user" && voice) {
+    const via = document.createElement("span"); via.className = "via"; via.textContent = "🎤 said";
+    el.append(via);
+  }
+  const body = document.createElement("div"); body.className = "body";
+  el.append(body);
+  setText(el, text);
+  chat.append(el);
+  chat.scrollTop = chat.scrollHeight;
+  return el;
+}
+function setText(el, text) {
+  el.querySelector(".body").textContent = text;
+  el.dir = text && scriptLanguage(text) === "ur" ? "rtl" : "ltr";
+  chat.scrollTop = chat.scrollHeight;
+}
+const info = (text) => addMsg("info", text);
+function agentSay(text) { addMsg("agent", text); speaker.say(text); }
+
+function addActions(el, exchange) {
+  const bar = document.createElement("div"); bar.className = "actions";
+  const good = document.createElement("button"); good.type = "button"; good.textContent = "👍 Good answer";
+  good.onclick = () => { addExample(exchange.user, exchange.assistant, "liked"); good.classList.add("done"); good.textContent = "👍 Saved"; };
+  const fix = document.createElement("button"); fix.type = "button"; fix.textContent = "✎ Correct";
+  fix.onclick = () => {
+    const better = prompt("What should the answer have been?", exchange.assistant);
+    if (better && better.trim()) { correct(exchange, better.trim()); fix.classList.add("done"); fix.textContent = "✎ Corrected"; }
+  };
+  bar.append(good, fix);
+  el.append(bar);
+}
+
+// ---------------------------------------------------------------- memory
+function saveMemory() { store.set("memory", memory); renderMemory(); }
+function addFact(text, source = "user") {
+  text = text.trim().replace(/\.$/, "");
+  if (!text || memory.facts.some((f) => similarity(f.text, text) > 0.8)) return false;
+  memory.facts.push({ text, source, ts: Date.now() / 1000 });
+  saveMemory(); return true;
+}
+function forget(query) {
+  const q = query.toLowerCase();
+  const removed = memory.facts.filter((f) => f.text.toLowerCase().includes(q) || similarity(f.text, query) > 0.6);
+  memory.facts = memory.facts.filter((f) => !removed.includes(f));
+  saveMemory(); return removed.map((f) => f.text);
+}
+function addExample(user, assistant, source) {
+  memory.examples = memory.examples.filter((e) => similarity(e.user, user) < 0.9);
+  memory.examples.push({ user, assistant, source, ts: Date.now() / 1000 });
+  saveMemory();
+}
+function correct(exchange, better) {
+  addExample(exchange.user, better, "correction");
+  const h = state.history;
+  if (h.length && h[h.length - 1].role === "model" && h[h.length - 1].text === exchange.assistant) h[h.length - 1].text = better;
+  exchange.assistant = better;
+}
+function renderMemory() {
+  const list = $("factList"); list.replaceChildren();
+  if (!memory.facts.length) {
+    const li = document.createElement("li"); li.className = "empty"; li.textContent = "Nothing yet. Say \"remember that…\".";
+    list.append(li);
+  }
+  memory.facts.forEach((f, i) => {
+    const li = document.createElement("li");
+    const span = document.createElement("span"); span.textContent = f.text; span.dir = "auto";
+    const del = document.createElement("button"); del.type = "button"; del.textContent = "✕"; del.title = "Forget this";
+    del.onclick = () => { memory.facts.splice(i, 1); saveMemory(); };
+    li.append(span, del); list.append(li);
+  });
+  const n = memory.examples.length;
+  $("exampleCount").textContent = n ? `${n} saved answer${n === 1 ? "" : "s"}.` : "No saved answers yet.";
+}
+
+async function autoLearn() {
+  const turns = state.recentTurns.splice(0);
+  try {
+    const res = await api("/api/learn", { turns, memory });
+    if (!res.ok) return;
+    const { facts = [] } = await res.json();
+    const added = facts.filter((f) => addFact(f, "auto"));
+    if (added.length) info("Learned: " + added.join("; "));
+  } catch { /* learning is best-effort */ }
+}
+
+async function exportDataset() {
+  if (!memory.examples.length) { info("No saved answers to export yet. Use Good answer or Correct first."); return; }
+  let system = "You are a helpful voice assistant.";
+  try { const r = await api("/api/system-prompt"); if (r.ok) system = (await r.json()).prompt; } catch { /* use default */ }
+  const lines = memory.examples.map((e) => JSON.stringify({
+    systemInstruction: { role: "system", parts: [{ text: system }] },
+    contents: [{ role: "user", parts: [{ text: e.user }] }, { role: "model", parts: [{ text: e.assistant }] }],
+  }));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "application/jsonl" }));
+  a.download = "tuning_dataset.jsonl"; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  info(`Downloaded ${lines.length} example${lines.length === 1 ? "" : "s"} in Vertex AI tuning format.`);
+}
+
+// ---------------------------------------------------------------- talking to Gemini
+async function converse(text, voice) {
+  speaker.begin();
+  state.busy = true; updateStatus();
+  const el = addMsg("agent", "");
+  const controller = new AbortController();
+  state.abort = controller;
+  let reply = "", failed = null;
+  try {
+    const res = await api("/api/chat", {
+      text, history: state.history.slice(-MAX_HISTORY), memory,
+      language: settings.language, clock: clockText(),
+    }, controller.signal);
+    if (!res.ok) {
+      let msg = `server error ${res.status}`;
+      try { msg = (await res.json()).error || msg; } catch { /* not JSON */ }
+      throw new Error(msg);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let pending = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      pending += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = pending.indexOf("\n")) >= 0) {
+        const line = pending.slice(0, nl); pending = pending.slice(nl + 1);
+        if (!line.trim()) continue;
+        const ev = JSON.parse(line);
+        if (ev.type === "text") { reply += ev.text; setText(el, reply); speaker.feed(ev.text); }
+        else if (ev.type === "tool" && ev.name === "get_weather") {
+          const t = document.createElement("span"); t.className = "tool";
+          t.textContent = `Checking the weather for ${ev.args.city || "?"}…`;
+          el.prepend(t);
+        } else if (ev.type === "error") failed = ev.message;
+      }
+    }
+  } catch (e) {
+    if (e.name === "AbortError") failed = reply ? null : "stopped";
+    else failed = e.message || String(e);
+  }
+  state.busy = false; state.abort = null;
+  el.querySelector(".tool")?.remove();
+  if (!reply.trim()) {
+    el.remove();
+    if (failed !== "stopped") addMsg("info error", `Couldn't get an answer: ${failed || "empty reply"}. Try again in a moment.`);
+    updateStatus();
+    return;
+  }
+  speaker.end();
+  reply = reply.trim();
+  const exchange = { user: text, assistant: reply };
+  addActions(el, exchange);
+  state.lastExchange = exchange;
+  state.history.push({ role: "user", text }, { role: "model", text: reply });
+  state.history = state.history.slice(-MAX_HISTORY);
+  if (settings.language === "auto") setLastLang(scriptLanguage(reply));
+  state.recentTurns.push([text, reply]);
+  if (++state.turnsSinceLearn >= AUTO_LEARN_EVERY) { state.turnsSinceLearn = 0; autoLearn(); }
+  updateStatus();
+  if (!speaker.active) onSpeechDone();
+}
+
+// ---------------------------------------------------------------- commands
+const VOICE = {
+  mode: /^(switch|change|go) to (text|typing|push[ -]?to[ -]?talk|continuous|hands[ -]?free)( mode)?$/,
+  lang: /^(switch to|speak|use|talk in|change language to) (urdu|english|auto|automatic)( language| mode)?$/,
+  quit: /^(goodbye|good bye|bye|stop listening|exit|quit)$/,
+  good: /^(good|great|perfect|nice) (answer|job|response)$/,
+  correct: /^correction[,:]?\s+(.+)$/i,
+  remember: /^(please )?remember (that )?(.+)$/i,
+  forget: /^(please )?forget (that |about )?(.+)$/i,
+};
+const modeFromWords = (w) => (w.startsWith("text") || w === "typing" ? "text" : w.startsWith("push") ? "ptt" : "continuous");
+
+function voiceCommand(text) {
+  const t = text.toLowerCase().replace(/[.!?،۔]+$/, "").trim();
+  let m;
+  if ((m = VOICE.mode.exec(t))) { setMode(modeFromWords(m[2])); return true; }
+  if ((m = VOICE.lang.exec(t))) { setLanguage(m[2].startsWith("auto") ? "auto" : m[2] === "urdu" ? "ur" : "en", true); return true; }
+  if (VOICE.quit.test(t)) { agentSay("Okay, I'll stop listening. Type here, or pick a voice mode to talk again."); setMode("text", false); return true; }
+  if (VOICE.good.test(t)) { markGood(); return true; }
+  if ((m = VOICE.correct.exec(text.trim()))) { applyCorrection(m[1]); return true; }
+  if ((m = VOICE.remember.exec(text.trim()))) { remember(m[3]); return true; }
+  if ((m = VOICE.forget.exec(text.trim()))) { forgetSay(m[3]); return true; }
+  return false;
+}
+function markGood() {
+  if (!state.lastExchange) { agentSay("There's no answer to save yet."); return; }
+  addExample(state.lastExchange.user, state.lastExchange.assistant, "liked");
+  agentSay("Thanks. I'll answer like that next time.");
+}
+function applyCorrection(better) {
+  if (!state.lastExchange) { agentSay("There's no answer to correct yet."); return; }
+  correct(state.lastExchange, better.trim());
+  agentSay("Got it. I'll use that answer from now on.");
+}
+function remember(fact) { agentSay(addFact(fact) ? `I'll remember that ${fact.replace(/\.$/, "")}.` : "I already know that."); }
+function forgetSay(what) {
+  const removed = forget(what);
+  agentSay(removed.length ? `Forgotten: ${removed.join("; ")}.` : `I didn't have anything about ${what}.`);
+}
+
+const HELP = `Commands (type them, or say the spoken version):
+/mode text | ptt | continuous   ("switch to push to talk")
+/lang en | ur | auto             ("switch to Urdu")
+/remember <fact>                 ("remember that I live in Lahore")
+/forget <topic>                  ("forget my address")
+/good                            ("good answer")
+/correct <better answer>         ("correction, …")
+/facts   /export   /reset   /mute   /unmute   /help`;
+
+function slashCommand(line) {
+  const [cmd, ...rest] = line.slice(1).split(" ");
+  const arg = rest.join(" ").trim();
+  switch (cmd.toLowerCase()) {
+    case "help": info(HELP); break;
+    case "mode": if (["text", "ptt", "continuous"].includes(arg)) setMode(arg); else info("Use /mode text, /mode ptt or /mode continuous."); break;
+    case "lang": if (["en", "ur", "auto"].includes(arg)) setLanguage(arg, true); else info("Use /lang en, /lang ur or /lang auto."); break;
+    case "remember": arg ? remember(arg) : info("Usage: /remember <fact>"); break;
+    case "forget": arg ? forgetSay(arg) : info("Usage: /forget <topic>"); break;
+    case "good": markGood(); break;
+    case "correct": arg ? applyCorrection(arg) : info("Usage: /correct <better answer>"); break;
+    case "facts": info(memory.facts.length ? memory.facts.map((f) => "• " + f.text).join("\n") : "I haven't learned anything yet."); break;
+    case "export": exportDataset(); break;
+    case "reset": resetConversation(); break;
+    case "mute": setMuted(true); break;
+    case "unmute": setMuted(false); break;
+    default: info(`Unknown command /${cmd}. Type /help.`);
+  }
+}
+
+function handleInput(text, voice) {
+  text = text.trim();
+  if (!text) return;
+  if (state.busy) return;
+  if (settings.language === "auto" && !voice) setLastLang(scriptLanguage(text));
+  addMsg("user", text, { voice });
+  if (text.startsWith("/")) { slashCommand(text); return; }
+  if (voiceCommand(text)) return;
+  converse(text, voice);
+}
+
+function resetConversation() {
+  stopAll();
+  state.history = []; state.lastExchange = null; state.recentTurns = []; state.turnsSinceLearn = 0;
+  chat.replaceChildren();
+  info("New conversation. What I've learned about you is kept.");
+}
+
+// ---------------------------------------------------------------- listening
+let live = null;       // continuous recogniser
+let ptt = null;        // push-to-talk recogniser
+let micBlocked = false;
+
+function sttLang() {
+  const lang = settings.language === "auto" ? state.lastLang : settings.language;
+  return STT_CODES[lang];
+}
+function setLastLang(lang) {
+  if (lang === state.lastLang) return;
+  state.lastLang = lang;
+  if (live) restartLive();
+  updateHint();
+}
+
+function micError(e) {
+  if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+    micBlocked = true;
+    info("I can't use the microphone. Allow it in the browser's address bar, then pick a voice mode again.");
+    setMode("text", false);
+  } else if (e.error === "network") {
+    info("Speech recognition needs an internet connection.");
+  } else if (e.error === "language-not-supported") {
+    info(`This browser can't recognise ${LANG_NAMES[settings.language === "auto" ? state.lastLang : settings.language]} speech.`);
+  }
+}
+
+function startLive() {
+  if (settings.mode !== "continuous" || live || !SR) return;
+  const r = new SR();
+  r.lang = sttLang(); r.continuous = true; r.interimResults = true;
+  r.onresult = (e) => {
+    let interim = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const res = e.results[i];
+      if (res.isFinal) onHeard(res[0].transcript);
+      else interim += res[0].transcript;
+    }
+    if (!speaker.active && !state.busy) $("interim").textContent = interim;
+  };
+  r.onerror = micError;
+  r.onend = () => { if (live === r) { live = null; if (settings.mode === "continuous" && !micBlocked) setTimeout(startLive, 250); } updateStatus(); };
+  try { r.start(); live = r; micBlocked = false; } catch { /* already starting */ }
+  updateStatus();
+}
+function stopLive() { const r = live; live = null; if (r) { r.onend = null; try { r.abort(); } catch { /* ignore */ } } $("interim").textContent = ""; updateStatus(); }
+function restartLive() { stopLive(); startLive(); }
+
+function onHeard(text) {
+  text = text.trim();
+  $("interim").textContent = "";
+  if (!text || state.busy) return;
+  if (speaker.active) {
+    if (isEcho(text, speaker.spoken)) return;   // our own voice coming back through the mic
+    speaker.cancel();
+    info("(interrupted)");
+  }
+  if (settings.wakeOn && Date.now() > state.followUpUntil) {
+    const { heard, rest } = wakeMatch(text);
+    if (!heard) { $("interim").textContent = `Say "${settings.wakePhrase}" first.`; return; }
+    if (!rest) { agentSay("Yes?"); return; }
+    text = rest;
+  }
+  state.followUpUntil = 0;
+  handleInput(text, true);
+}
+
+function pttStart() {
+  if (ptt || !SR || state.busy) return;
+  speaker.cancel();
+  const r = new SR();
+  r.lang = sttLang(); r.continuous = true; r.interimResults = true;
+  let heard = "";
+  r.onresult = (e) => {
+    heard = Array.from(e.results, (res) => res[0].transcript).join(" ").replace(/\s+/g, " ");
+    $("interim").textContent = heard;
+  };
+  r.onerror = micError;
+  r.onend = () => {
+    ptt = null; $("holdBtn").classList.remove("active"); $("holdBtn").textContent = "Hold to talk";
+    $("interim").textContent = ""; updateStatus();
+    if (heard.trim()) handleInput(heard, true);
+  };
+  try { r.start(); } catch { return; }
+  ptt = r;
+  $("holdBtn").classList.add("active"); $("holdBtn").textContent = "Listening… release to send";
+  updateStatus();
+}
+function pttStop() { if (ptt) try { ptt.stop(); } catch { /* ignore */ } }
+
+// ---------------------------------------------------------------- status and controls
+const STATUS_TEXT = { idle: "Ready", listening: "Listening", recording: "Recording, release to send", thinking: "Thinking", speaking: "Speaking" };
+function updateStatus() {
+  const s = state.busy ? "thinking" : speaker.active ? "speaking" : ptt ? "recording" : live ? "listening" : "idle";
+  document.body.dataset.status = s;
+  $("statusText").textContent = STATUS_TEXT[s];
+  $("stopBtn").hidden = !(state.busy || speaker.active);
+}
+function updateHint() {
+  const lang = LANG_NAMES[settings.language === "auto" ? state.lastLang : settings.language];
+  const wake = settings.wakeOn ? `Say "${settings.wakePhrase}", then your question.` : "Just talk.";
+  $("liveHint").textContent = `Listening in ${lang}. ${wake}`;
+  $("pttBar").querySelector(".hint").textContent = `Hold the button or the space bar, and speak ${lang}.`;
+}
+
+function setMode(mode, announce = true) {
+  if (mode !== "text" && !SR) { info("Voice input needs Chrome or Edge. Text mode still works here."); mode = "text"; }
+  settings.mode = mode; store.set("settings", settings);
+  document.querySelectorAll(".modes button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.mode === mode)));
+  $("textBar").hidden = false;
+  $("pttBar").hidden = mode !== "ptt";
+  $("liveBar").hidden = mode !== "continuous";
+  $("textInput").placeholder = mode === "text" ? "Type a message, or /help" : "Or type here";
+  if (mode === "continuous") { micBlocked = false; startLive(); } else stopLive();
+  if (mode !== "ptt") pttStop();
+  updateHint();
+  if (announce) info({ text: "Text mode", ptt: "Push to talk", continuous: "Continuous listening" }[mode]);
+}
+function setLanguage(lang, announce = false) {
+  settings.language = lang; store.set("settings", settings);
+  $("langSelect").value = lang;
+  if (lang !== "auto") state.lastLang = lang;
+  if (live) restartLive();
+  updateHint();
+  if (announce) agentSay(lang === "ur" ? "ٹھیک ہے، اب میں اردو میں بات کروں گا۔" : `Language set to ${LANG_NAMES[lang]}.`);
+}
+function setMuted(on) {
+  settings.muted = on; store.set("settings", settings);
+  if (on) speaker.cancel();
+  $("muteBtn").textContent = on ? "🔇" : "🔊";
+  $("muteBtn").setAttribute("aria-pressed", String(on));
+  $("muteBtn").title = on ? "Unmute voice" : "Mute voice";
+}
+function stopAll() {
+  state.abort?.abort();
+  speaker.cancel();
+  updateStatus();
+}
+
+// ---------------------------------------------------------------- wiring
+document.querySelectorAll(".modes button").forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
+$("langSelect").onchange = (e) => setLanguage(e.target.value);
+$("muteBtn").onclick = () => setMuted(!settings.muted);
+$("stopBtn").onclick = stopAll;
+$("textBar").onsubmit = (e) => { e.preventDefault(); const t = $("textInput").value; $("textInput").value = ""; handleInput(t, false); };
+
+const hold = $("holdBtn");
+hold.addEventListener("pointerdown", (e) => { e.preventDefault(); hold.setPointerCapture(e.pointerId); pttStart(); });
+hold.addEventListener("pointerup", pttStop);
+hold.addEventListener("pointercancel", pttStop);
+hold.addEventListener("contextmenu", (e) => e.preventDefault());
+const typing = () => ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+document.addEventListener("keydown", (e) => {
+  if (e.code === "Space" && settings.mode === "ptt" && !typing() && !e.repeat) { e.preventDefault(); pttStart(); }
+  if (e.key === "Escape") stopAll();
+});
+document.addEventListener("keyup", (e) => { if (e.code === "Space" && settings.mode === "ptt" && !typing()) { e.preventDefault(); pttStop(); } });
+
+const drawer = $("drawer");
+$("menuBtn").onclick = () => { drawer.hidden = !drawer.hidden; };
+$("closeDrawer").onclick = () => { drawer.hidden = true; };
+$("wakeOn").checked = settings.wakeOn;
+$("wakePhrase").value = settings.wakePhrase;
+$("wakeOn").onchange = (e) => { settings.wakeOn = e.target.checked; store.set("settings", settings); updateHint(); };
+$("wakePhrase").onchange = (e) => { settings.wakePhrase = e.target.value.trim() || "hey assistant"; e.target.value = settings.wakePhrase; store.set("settings", settings); updateHint(); };
+$("factForm").onsubmit = (e) => { e.preventDefault(); const t = $("factInput").value; $("factInput").value = ""; if (t.trim()) addFact(t); };
+$("exportBtn").onclick = exportDataset;
+$("resetBtn").onclick = () => { drawer.hidden = true; resetConversation(); };
+$("clearBtn").onclick = () => {
+  if (!confirm("Erase everything I've learned about you in this browser?")) return;
+  memory.facts = []; memory.examples = []; saveMemory(); info("Memory erased.");
+};
+
+// ---------------------------------------------------------------- start
+(async function start() {
+  $("langSelect").value = settings.language;
+  if (settings.language !== "auto") state.lastLang = settings.language;
+  setMuted(settings.muted);
+  renderMemory();
+  if (!SR) document.querySelectorAll('.modes button:not([data-mode="text"])').forEach((b) => { b.disabled = true; b.title = "Needs Chrome or Edge"; });
+  try {
+    const res = await fetch("/api/ping", { method: "POST", headers: { "X-Access-Code": accessCode } });
+    if (res.status === 401) await askForCode(Boolean(accessCode));
+  } catch { info("Can't reach the server. Check your connection."); }
+  // Voice modes need a click first (microphone permission, sound), so start in text mode
+  // unless a voice mode was chosen last time.
+  setMode(SR ? settings.mode : "text", false);
+  info(settings.mode === "text"
+    ? "Hi! Type a message, or pick Push to talk or Continuous to use your voice. Type /help for commands."
+    : "Hi! I'm listening. Type /help for commands.");
+})();

@@ -1,0 +1,4 @@
+# Server for the web version (Vercel). The desktop app uses ../requirements.txt.
+flask>=3.0
+google-genai>=1.0.0
+gTTS>=2.5

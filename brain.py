@@ -64,6 +64,7 @@ class GeminiBrain:
         self.live_search = True                  # offer Google Search (needs quota on the key)
         self.tools_enabled = True
         self.on_tool = None                      # callback(name, args) when a tool runs
+        self.clock = tools.now_text              # date/time text for the prompt (the web app passes the visitor's)
         self.memory = memory
         self.language = "auto"  # en | ur | auto; set by the agent
         self.history: list[types.Content] = []

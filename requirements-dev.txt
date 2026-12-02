@@ -1,1 +1,2 @@
 pytest>=8
+flask>=3.0   # tests for the web version (api/index.py)

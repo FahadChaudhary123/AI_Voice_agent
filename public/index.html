@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Voice assistant</title>
+  <meta name="description" content="Bilingual English/Urdu voice assistant powered by Gemini.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='11' y='3' width='10' height='17' rx='5' fill='%232563EB'/%3E%3Cpath d='M7 15a9 9 0 0 0 18 0M16 24v5' stroke='%232563EB' stroke-width='2.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="dot" id="statusDot" aria-hidden="true"></span>
+      <div>
+        <h1>Voice assistant</h1>
+        <p class="status" id="statusText" aria-live="polite">Ready</p>
+      </div>
+    </div>
+    <div class="controls">
+      <div class="modes" role="radiogroup" aria-label="Mode">
+        <button type="button" role="radio" data-mode="continuous">Continuous</button>
+        <button type="button" role="radio" data-mode="ptt">Push to talk</button>
+        <button type="button" role="radio" data-mode="text">Text</button>
+      </div>
+      <label class="lang">
+        <span class="sr-only">Language</span>
+        <select id="langSelect" aria-label="Language">
+          <option value="auto">English + Urdu</option>
+          <option value="en">English</option>
+          <option value="ur">اردو Urdu</option>
+        </select>
+      </label>
+      <button type="button" class="icon-btn" id="muteBtn" aria-pressed="false" title="Mute voice">🔊</button>
+      <button type="button" class="icon-btn" id="menuBtn" title="Memory and settings" aria-controls="drawer">☰</button>
+    </div>
+  </header>
+
+  <main id="chat" class="chat" aria-live="polite"></main>
+
+  <footer class="bottom">
+    <button type="button" id="stopBtn" class="stop" hidden>Stop speaking</button>
+
+    <form id="textBar" class="text-bar" autocomplete="off">
+      <input id="textInput" type="text" dir="auto" placeholder="Type a message, or /help" aria-label="Message">
+      <button type="submit" class="primary">Send</button>
+    </form>
+
+    <div id="pttBar" class="voice-bar" hidden>
+      <button type="button" id="holdBtn" class="hold">Hold to talk</button>
+      <p class="hint">Or hold the space bar</p>
+    </div>
+
+    <div id="liveBar" class="voice-bar" hidden>
+      <div class="orb" id="orb" aria-hidden="true"><span></span></div>
+      <p class="hint" id="liveHint">Listening. Just talk.</p>
+      <p class="interim" id="interim" dir="auto"></p>
+    </div>
+  </footer>
+
+  <aside id="drawer" class="drawer" hidden aria-label="Memory and settings">
+    <div class="drawer-head">
+      <h2>Memory and settings</h2>
+      <button type="button" class="icon-btn" id="closeDrawer" title="Close">✕</button>
+    </div>
+
+    <section>
+      <h3>Wake word</h3>
+      <label class="row"><input type="checkbox" id="wakeOn"> Only respond after the wake word in Continuous mode</label>
+      <input type="text" id="wakePhrase" value="hey assistant" aria-label="Wake word">
+    </section>
+
+    <section>
+      <h3>What I've learned about you</h3>
+      <ul id="factList" class="facts"></ul>
+      <form id="factForm" class="row">
+        <input type="text" id="factInput" dir="auto" placeholder="Add something to remember">
+        <button type="submit">Add</button>
+      </form>
+    </section>
+
+    <section>
+      <h3>Learned answers</h3>
+      <p class="muted" id="exampleCount"></p>
+      <p class="muted">Press <b>Good answer</b> or <b>Correct</b> under a reply. I follow these on similar questions.</p>
+      <div class="row wrap">
+        <button type="button" id="exportBtn">Download fine-tuning data</button>
+        <button type="button" id="resetBtn">New conversation</button>
+        <button type="button" id="clearBtn" class="danger">Erase memory</button>
+      </div>
+      <p class="muted small">Memory is saved in this browser only.</p>
+    </section>
+  </aside>
+
+  <dialog id="codeDialog">
+    <form method="dialog" id="codeForm">
+      <h2>Enter the access code</h2>
+      <p class="muted">This assistant is private. Ask its owner for the code.</p>
+      <input type="password" id="codeInput" autocomplete="current-password" required>
+      <p class="error" id="codeError" hidden>That code didn't work. Try again.</p>
+      <button type="submit" class="primary">Continue</button>
+    </form>
+  </dialog>
+
+  <script src="/app.js"></script>
+</body>
+</html>

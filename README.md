@@ -25,6 +25,19 @@ Get a key at https://aistudio.google.com/apikey. Speech recognition (Google Web 
 - In push-to-talk mode, hold the **Hold to talk** button while you speak.
 - Typing works in every mode, including commands such as `/facts`.
 
+## Web version (browser and phone)
+
+The same assistant also runs as a website, deployed on Vercel from this repo (every push to `main` redeploys it).
+- Open it in **Chrome or Edge** (desktop or Android). Voice input uses the browser's speech recognition; other browsers get text mode only.
+- Modes, voice commands, the wake word, interrupting by voice, English/Urdu and learning work as in the desktop app.
+- Each reply has **Good answer** and **Correct** buttons. What it learns is saved in that browser only. The menu (☰) shows it and can download it as a fine-tuning dataset.
+- Auto language: the browser can only listen in one language at a time, so it listens in the language you used last. Say "switch to Urdu" or pick the language from the menu to change it.
+- `api/index.py` is the server (Gemini through `brain.py`, voice through gTTS); `public/` is the page.
+
+Vercel settings (Project → Settings → Environment Variables): `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_FALLBACK_MODELS`, and `ACCESS_CODE`. With `ACCESS_CODE` set, visitors must type the code once, so people who find the URL can't use up your Gemini quota.
+
+Run it locally: `pip install flask`, then `python api/index.py` and open http://localhost:8000 (set `PORT` to use another port).
+
 ## Modes
 
 | Mode | Start with | How it works |
@@ -116,6 +129,7 @@ This needs a Google Cloud project with billing and `gcloud auth application-defa
 - `learning.py`: learned facts and examples, retrieval, dataset export
 - `tune_vertex.py`: Vertex AI supervised fine-tuning job
 - `config.py`: settings from `.env`
+- `api/index.py`, `public/`, `vercel.json`: the web version (server, page, Vercel settings)
 
 ## Speed
 
