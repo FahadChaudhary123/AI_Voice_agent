@@ -32,6 +32,7 @@ class Config:
     wake_word: str = ""
     follow_up_seconds: float = 8.0
     barge_in: bool = True
+    live_search: bool = True
 
 
 def _language() -> str:
@@ -67,4 +68,5 @@ def load_config() -> Config:
         wake_word=os.getenv("WAKE_WORD", "hey assistant").strip(),
         follow_up_seconds=float(os.getenv("FOLLOW_UP_SECONDS", "8")),
         barge_in=_bool("BARGE_IN", True),
+        live_search=_bool("LIVE_SEARCH", True),
     )

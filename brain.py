@@ -3,6 +3,8 @@
 Speed measures:
   * replies are streamed, so speech can start on the first sentence
   * minimal "thinking" (Gemini 3 models think by default, which adds seconds)
+  * live info: current date/time in the prompt, a weather tool, Google Search
+    when the API key has quota for it (switched off for a while when it doesn't)
   * a model that is overloaded (503), out of quota (429), timing out, or simply
     slow to start answering (FIRST_RESPONSE_SECONDS) is skipped for a cool-down
     period instead of being retried on every turn
@@ -16,6 +18,7 @@ import time
 from google import genai
 from google.genai import types
 
+import tools
 from language import reply_instruction
 from learning import LearningMemory
 
@@ -31,6 +34,8 @@ COOLDOWN_SECONDS = {"404": 3600, "429": 120, "default": 60}
 # A model that hasn't started answering by then is abandoned for the next one
 # (the last model in the list always gets the full REQUEST_TIMEOUT_MS).
 FIRST_RESPONSE_SECONDS = float(os.getenv("FIRST_RESPONSE_SECONDS", "5"))
+SEARCH_RETRY_SECONDS = 1800   # after a Google Search quota error, try search again later
+MAX_TOOL_HOPS = 3             # tool calls allowed per answer
 
 
 class SlowModel(Exception):
@@ -54,6 +59,11 @@ class GeminiBrain:
         self._slots = threading.Semaphore(max(1, max_concurrent))
         self._cooldown: dict[str, float] = {}
         self._no_thinking_cfg: set[str] = set()  # models that reject thinking_level
+        self._no_search_combo: set[str] = set()  # models rejecting search + function tools together
+        self._search_off_until = 0.0
+        self.live_search = True                  # offer Google Search (needs quota on the key)
+        self.tools_enabled = True
+        self.on_tool = None                      # callback(name, args) when a tool runs
         self.memory = memory
         self.language = "auto"  # en | ur | auto; set by the agent
         self.history: list[types.Content] = []
@@ -69,30 +79,49 @@ class GeminiBrain:
         secs = next((v for k, v in COOLDOWN_SECONDS.items() if msg.startswith(k)), COOLDOWN_SECONDS["default"])
         self._cooldown[model] = time.time() + secs
 
-    def _config(self, model: str, **kw) -> types.GenerateContentConfig:
+    def _search_on(self, model: str) -> bool:
+        return (self.live_search and time.time() >= self._search_off_until
+                and model not in self._no_search_combo)
+
+    def _config(self, model: str, use_tools: bool = False, **kw) -> types.GenerateContentConfig:
         if model not in self._no_thinking_cfg:
             kw["thinking_config"] = types.ThinkingConfig(thinking_level="minimal")
+        if use_tools:
+            kw["tools"] = [types.Tool(function_declarations=tools.DECLARATIONS)]
+            if self._search_on(model):
+                kw["tools"].append(types.Tool(google_search=types.GoogleSearch()))
+            kw["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(disable=True)
         return types.GenerateContentConfig(**kw)
 
-    def _thinking_rejected(self, model: str, err: Exception) -> bool:
-        """First 400 from a model: assume it doesn't support thinking_level, retry without it."""
-        if str(err).startswith("400") and model not in self._no_thinking_cfg:
-            self._no_thinking_cfg.add(model)
+    def _degrade(self, model: str, err: Exception, used_search: bool) -> bool:
+        """Turn off the optional feature that most likely caused an error, so the same
+        model can be retried without it. False if there is nothing left to turn off."""
+        msg = str(err)
+        if used_search and msg.startswith("429"):
+            # free-tier keys often have no Google Search quota; try again later
+            self._search_off_until = time.time() + SEARCH_RETRY_SECONDS
             return True
+        if msg.startswith("400"):
+            if used_search and model not in self._no_search_combo:
+                self._no_search_combo.add(model)  # search + function tools not allowed together
+                return True
+            if model not in self._no_thinking_cfg:
+                self._no_thinking_cfg.add(model)
+                return True
         return False
 
     def _generate(self, contents, **cfg):
         errors = []
         with self._slots:
             for model in self._candidates():
-                for _ in range(2):
+                while True:
                     try:
                         resp = self.client.models.generate_content(
                             model=model, contents=contents, config=self._config(model, **cfg))
                         self.last_model = model
                         return resp
                     except Exception as e:
-                        if self._thinking_rejected(model, e):
+                        if self._degrade(model, e, used_search=False):
                             continue
                         self._cool(model, e)
                         errors.append(f"{model}: {str(e).splitlines()[0][:120]}")
@@ -100,9 +129,10 @@ class GeminiBrain:
         raise RuntimeError("all models failed:\n    " + "\n    ".join(errors))
 
     def _stream(self, model: str, contents, config, first_timeout: float | None):
-        """Iterate a streamed reply; raise SlowModel if nothing arrives within first_timeout.
+        """Iterate a streamed reply as ("text", str) / ("call", Part) items.
 
-        The SDK stream runs in a worker thread so a slow model can be abandoned.
+        Raises SlowModel if nothing arrives within first_timeout. The SDK stream
+        runs in a worker thread so a slow model can be abandoned.
         """
         q: queue.Queue = queue.Queue()
 
@@ -110,8 +140,12 @@ class GeminiBrain:
             try:
                 for chunk in self.client.models.generate_content_stream(
                         model=model, contents=contents, config=config):
-                    if chunk.text:
-                        q.put(("text", chunk.text))
+                    cand = chunk.candidates[0] if chunk.candidates else None
+                    for part in (cand.content.parts or []) if cand and cand.content else []:
+                        if part.function_call:
+                            q.put(("call", part))  # keep the whole Part: Gemini 3 needs its thought signature back
+                        elif part.text and not part.thought:
+                            q.put(("text", part.text))
                 q.put(("end", None))
             except Exception as e:
                 q.put(("error", e))
@@ -122,8 +156,8 @@ class GeminiBrain:
         except queue.Empty:
             raise SlowModel(f"slow: no response within {first_timeout:.0f}s") from None
         while True:
-            if kind == "text":
-                yield val
+            if kind in ("text", "call"):
+                yield kind, val
             elif kind == "error":
                 raise val
             else:
@@ -133,7 +167,15 @@ class GeminiBrain:
     # ---------- conversation ----------
     def _system_instruction(self, query: str) -> str:
         learned = self.memory.build_context(query)
-        base = SYSTEM_PROMPT + " " + reply_instruction(self.language)
+        search = self.live_search and time.time() >= self._search_off_until
+        live = ("For news, prices, scores and other recent information, use Google Search."
+                if search else
+                "You can't search the web right now, so for questions about recent events answer "
+                "from your own knowledge and briefly mention it may be out of date. Only call "
+                "the tools you have been given.")
+        base = (SYSTEM_PROMPT + " " + reply_instruction(self.language)
+                + f"\n\nCurrent local date and time: {tools.now_text()}. "
+                "For weather questions, call get_weather. " + live)
         return base + ("\n\n" + learned if learned else "")
 
     def remember(self, text: str, reply: str) -> None:
@@ -143,11 +185,19 @@ class GeminiBrain:
         ])
         self.history = self.history[-MAX_HISTORY_TURNS * 2:]
 
+    def _run_tool(self, part: types.Part) -> types.Part:
+        call = part.function_call
+        args = dict(call.args or {})
+        if self.on_tool:
+            self.on_tool(call.name, args)
+        return types.Part.from_function_response(name=call.name, response=tools.run(call.name, args))
+
     def ask_stream(self, text: str, note: str | None = None):
         """Yield the reply in pieces as Gemini produces them.
 
         note: extra context for this turn only (e.g. both language readings of
         what the user said); not stored in the conversation history.
+        If Gemini calls a tool (e.g. get_weather), it is run and the answer continues.
         """
         prompt = f"{text}\n\n{note}" if note else text
         contents = self.history + [types.Content(role="user", parts=[types.Part(text=prompt)])]
@@ -156,13 +206,27 @@ class GeminiBrain:
         with self._slots:
             candidates = self._candidates()
             for i, model in enumerate(candidates):
-                first_timeout = FIRST_RESPONSE_SECONDS if i < len(candidates) - 1 else None
-                for _ in range(2):
+                last = i == len(candidates) - 1
+                while True:
                     parts: list[str] = []
+                    convo = list(contents)
+                    used_search = self.tools_enabled and self._search_on(model)
+                    timeout = None if last else FIRST_RESPONSE_SECONDS
                     try:
-                        for piece in self._stream(model, contents, self._config(model, **cfg), first_timeout):
-                            parts.append(piece)
-                            yield piece
+                        for hop in range(MAX_TOOL_HOPS + 1):
+                            use_tools = self.tools_enabled and hop < MAX_TOOL_HOPS
+                            calls = []
+                            for kind, val in self._stream(model, convo, self._config(model, use_tools, **cfg), timeout):
+                                if kind == "text":
+                                    parts.append(val)
+                                    yield val
+                                else:
+                                    calls.append(val)
+                            if not calls:
+                                break
+                            convo.append(types.Content(role="model", parts=calls))
+                            convo.append(types.Content(role="user", parts=[self._run_tool(c) for c in calls]))
+                            timeout = None  # this model is responding; don't abandon it mid-answer
                         if not "".join(parts).strip():
                             raise RuntimeError("empty response")
                         self.last_model = model
@@ -173,7 +237,7 @@ class GeminiBrain:
                             self.last_model = model
                             self.remember(text, "".join(parts).strip())
                             return
-                        if self._thinking_rejected(model, e):
+                        if self._degrade(model, e, used_search):
                             continue
                         self._cool(model, e)
                         errors.append(f"{model}: {str(e).splitlines()[0][:120]}")

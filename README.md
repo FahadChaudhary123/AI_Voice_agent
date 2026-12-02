@@ -45,6 +45,14 @@ The microphone also hears the agent's own voice, so detection has two steps. Fir
 - Each sentence is spoken with the English or Urdu gTTS voice, depending on its script.
 - If you only ever speak one language, setting `en` or `ur` is the most accurate.
 
+## Live information
+
+- **Date and time:** included in every request, so "what day is it?" and "what time is it?" work.
+- **Weather:** Gemini calls a built-in weather tool backed by [Open-Meteo](https://open-meteo.com). It's free, needs no key, and gives current conditions plus today's and tomorrow's forecast. Only the city name is sent.
+- **Google Search** (news, prices, scores): offered to Gemini when `LIVE_SEARCH=true`. Free-tier keys often have no Search quota. In that case the agent turns search off for 30 minutes and answers from Gemini's own knowledge, saying it may be out of date. With billing enabled on your key, search works with no changes.
+
+Add more tools in `tools.py`: write a function, add it to `FUNCTIONS`, and describe it in `DECLARATIONS`.
+
 ## How it learns
 
 | Teach it | Type | Or say | What happens |
@@ -77,6 +85,7 @@ This needs a Google Cloud project with billing and `gcloud auth application-defa
 - `brain.py`: Gemini chat with streaming, model fallback, and automatic fact extraction
 - `tts.py`: gTTS synthesis sentence by sentence, and playback (pygame; falls back to Windows MCI)
 - `language.py`, `wake.py`: language handling and wake-word matching
+- `tools.py`: live-information tools Gemini can call (weather), and the current date/time
 - `learning.py`: learned facts and examples, retrieval, dataset export
 - `tune_vertex.py`: Vertex AI supervised fine-tuning job
 - `config.py`: settings from `.env`

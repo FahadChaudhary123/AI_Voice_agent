@@ -64,6 +64,8 @@ class VoiceAgent:
                                  self.cfg.use_vertex, self.cfg.gcp_project, self.cfg.gcp_location,
                                  self.cfg.fallback_models, self.cfg.max_concurrent_llm_calls)
         self.brain.language = self.cfg.language
+        self.brain.live_search = self.cfg.live_search
+        self.brain.on_tool = self._on_tool
         self.tts = TextToSpeech(self.cfg.tts_tld)
         self.stt = SpeechToText(self.cfg.language, self.cfg.silence_seconds)
         self.wake = WakeWord(self.cfg.wake_word)
@@ -84,6 +86,10 @@ class VoiceAgent:
         print(f"Agent> {text}")
         if self._speaking() or force_voice:
             self.tts.speak(text)
+
+    def _on_tool(self, name: str, args: dict) -> None:
+        if name == "get_weather":
+            print(f"(checking the weather for {args.get('city', '?')}...) ", end="", flush=True)
 
     def info(self, text: str) -> None:
         print(f"  · {text}")
