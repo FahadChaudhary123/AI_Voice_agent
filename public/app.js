@@ -426,7 +426,7 @@ function voiceCommand(text) {
   let m;
   if ((m = VOICE.mode.exec(t))) { setMode(modeFromWords(m[2])); return true; }
   if ((m = VOICE.lang.exec(t))) { setLanguage(m[2].startsWith("auto") ? "auto" : m[2] === "urdu" ? "ur" : "en", true); return true; }
-  if (VOICE.quit.test(t)) { agentSay("Okay, I'll stop listening. Type here, or pick a voice mode to talk again."); setMode("text", false); return true; }
+  if (VOICE.quit.test(t)) { agentSay("Okay, I'll stop listening. Tap the voice button to talk again."); setMode("text", false); return true; }
   if (VOICE.good.test(t)) { markGood(); return true; }
   if ((m = VOICE.correct.exec(text.trim()))) { applyCorrection(m[1]); return true; }
   if ((m = VOICE.remember.exec(text.trim()))) { remember(m[3]); return true; }
@@ -450,7 +450,7 @@ function forgetSay(what) {
 }
 
 const HELP = `Commands (type them, or say the spoken version):
-/mode text | ptt | continuous   ("switch to push to talk")
+/mode continuous | text          ("switch to continuous", "stop listening")
 /lang en | ur | auto             ("switch to Urdu")
 /remember <fact>                 ("remember that I live in Lahore")
 /forget <topic>                  ("forget my address")
@@ -463,7 +463,7 @@ function slashCommand(line) {
   const arg = rest.join(" ").trim();
   switch (cmd.toLowerCase()) {
     case "help": info(HELP, "block"); break;
-    case "mode": if (["text", "ptt", "continuous"].includes(arg)) setMode(arg); else info("Use /mode text, /mode ptt or /mode continuous."); break;
+    case "mode": if (["text", "ptt", "continuous"].includes(arg)) setMode(arg); else info("Use /mode continuous or /mode text."); break;
     case "lang": if (["en", "ur", "auto"].includes(arg)) setLanguage(arg, true); else info("Use /lang en, /lang ur or /lang auto."); break;
     case "remember": arg ? remember(arg) : info("Usage: /remember <fact>"); break;
     case "forget": arg ? forgetSay(arg) : info("Usage: /forget <topic>"); break;
@@ -516,7 +516,7 @@ function setLastLang(lang) {
 function micError(e) {
   if (e.error === "not-allowed" || e.error === "service-not-allowed") {
     micBlocked = true;
-    info("I can't use the microphone. Allow it in the browser's address bar, then pick a voice mode again.");
+    info("I can't use the microphone. Allow it in the browser's address bar, then try again.");
     setMode("text", false);
   } else if (e.error === "network") {
     info("Speech recognition needs an internet connection.");
@@ -526,7 +526,7 @@ function micError(e) {
 }
 
 function startLive() {
-  if (settings.mode !== "continuous" || live || !SR) return;
+  if (settings.mode !== "continuous" || state.micPaused || live || !SR) return;
   const r = new SR();
   r.lang = sttLang(); r.continuous = true; r.interimResults = true;
   r.onresult = (e) => {
@@ -565,56 +565,93 @@ function onHeard(text) {
   handleInput(text, true);
 }
 
+let pttTap = false;     // true when the mic was tapped (not held): a second tap sends
+function setRecording(on) {
+  $("textBar").classList.toggle("recording", on);
+  $("recBar").hidden = !on;
+  $("textInput").hidden = on;
+  $("micBtn").classList.toggle("active", on);
+  $("micBtn").title = on ? "Send what I said" : "Hold to talk, or tap to dictate";
+  if (!on) syncComposer();
+}
+const recHint = () => (pttTap ? "Listening… tap the mic to send" : "Listening… release to send");
 function pttStart() {
-  if (ptt || !SR || state.busy) return;
+  if (ptt || !SR || state.busy || settings.mode === "continuous") return;
   speaker.cancel();
   const r = new SR();
   r.lang = sttLang(); r.continuous = true; r.interimResults = true;
   let heard = "";
   r.onresult = (e) => {
     heard = Array.from(e.results, (res) => res[0].transcript).join(" ").replace(/\s+/g, " ");
-    $("interim").textContent = heard;
+    $("recText").textContent = heard.trim() || recHint();
   };
   r.onerror = micError;
   r.onend = () => {
-    ptt = null; $("holdBtn").classList.remove("active"); $("holdLabel").textContent = "Hold to talk";
-    $("interim").textContent = ""; updateStatus();
-    if (heard.trim()) handleInput(heard, true);
+    ptt = null; pttTap = false; setRecording(false); updateStatus();
+    if (heard.trim() && !r.cancelled) handleInput(heard, true);
   };
   try { r.start(); } catch { return; }
-  ptt = r;
-  $("holdBtn").classList.add("active"); $("holdLabel").textContent = "Listening… release to send";
+  ptt = r; pttTap = false;
+  $("recText").textContent = recHint();
+  setRecording(true);
   updateStatus();
 }
 function pttStop() { if (ptt) try { ptt.stop(); } catch { /* ignore */ } }
+function pttCancel() { if (ptt) { ptt.cancelled = true; try { ptt.abort(); } catch { /* ignore */ } } }
 
 // ---------------------------------------------------------------- status and controls
-const STATUS_TEXT = { idle: "Ready", listening: "Listening", recording: "Recording, release to send", thinking: "Thinking", speaking: "Speaking" };
+const STATUS_TEXT = { idle: "Ready", listening: "Listening", recording: "Recording", thinking: "Thinking", speaking: "Speaking", paused: "Microphone off" };
 function updateStatus() {
-  const s = state.busy ? "thinking" : speaker.active ? "speaking" : ptt ? "recording" : live ? "listening" : "idle";
+  const voice = settings.mode === "continuous";
+  const s = state.busy ? "thinking" : speaker.active ? "speaking" : ptt ? "recording" : live ? "listening"
+    : voice && state.micPaused ? "paused" : "idle";
   document.body.dataset.status = s;
   $("statusText").textContent = STATUS_TEXT[s];
   $("stopBtn").hidden = !(state.busy || speaker.active);
+  if (voice) {
+    const lang = LANG_NAMES[settings.language === "auto" ? state.lastLang : settings.language];
+    const wake = settings.wakeOn ? `Say "${settings.wakePhrase}", then your question` : `Listening in ${lang}`;
+    $("liveHint").textContent = {
+      listening: wake, speaking: "Speaking. Talk to interrupt", thinking: "Thinking",
+      paused: "Microphone off. Tap the mic to talk", idle: "Starting the microphone",
+    }[s] || wake;
+  }
 }
-function updateHint() {
-  const lang = LANG_NAMES[settings.language === "auto" ? state.lastLang : settings.language];
-  const wake = settings.wakeOn ? `Say "${settings.wakePhrase}", then your question.` : "Just talk.";
-  $("liveHint").textContent = `Listening in ${lang}. ${wake}`;
-  $("pttBar").querySelector(".hint").textContent = `Hold the button or the space bar, and speak ${lang}.`;
+const updateHint = updateStatus;
+function syncComposer() {
+  const typed = $("textInput").value.trim() !== "";
+  $("sendBtn").hidden = !typed;
+  $("voiceBtn").hidden = typed;
+}
+function setMicPaused(on) {
+  state.micPaused = on;
+  $("micToggle").setAttribute("aria-pressed", String(on));
+  $("micToggle").title = on ? "Turn on microphone" : "Turn off microphone";
+  $("micToggle").querySelector("use").setAttribute("href", on ? "#i-mic-off" : "#i-mic");
+  if (on) stopLive(); else startLive();
+  updateStatus();
 }
 
+// "continuous" is the voice chat screen; "text" is the message box, whose mic button
+// does push to talk. Voice never starts by itself: the browser needs a click first.
 function setMode(mode, announce = true) {
-  if (mode !== "text" && !SR) { info("Voice input needs Chrome or Edge. Text mode still works here."); mode = "text"; }
-  settings.mode = mode; store.set("settings", settings);
-  document.querySelectorAll(".modes button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.mode === mode)));
-  $("textBar").hidden = false;
-  $("pttBar").hidden = mode !== "ptt";
-  $("liveBar").hidden = mode !== "continuous";
-  $("textInput").placeholder = mode === "text" ? "Message the assistant, or type /help" : "Or type a message";
-  if (mode === "continuous") { micBlocked = false; startLive(); } else stopLive();
-  if (mode !== "ptt") pttStop();
-  updateHint();
-  if (announce) info({ text: "Text mode", ptt: "Push to talk", continuous: "Continuous listening" }[mode]);
+  if (mode === "ptt") {
+    mode = "text";
+    if (announce) info("Hold the mic button, or the space bar, to talk.");
+    announce = false;
+  }
+  if (mode === "continuous" && !SR) { info("Voice chat needs Chrome or Edge. Typing still works here."); mode = "text"; }
+  const voice = mode === "continuous";
+  settings.mode = mode;
+  $("voicePanel").hidden = !voice;
+  $("textBar").hidden = voice;
+  document.querySelector(".fineprint").hidden = voice;
+  pttCancel();
+  state.micPaused = false;
+  setMicPaused(false);
+  if (voice) { micBlocked = false; startLive(); } else stopLive();
+  updateStatus();
+  if (announce) info(voice ? "Voice chat started" : "Voice chat ended");
 }
 function setLanguage(lang, announce = false) {
   settings.language = lang; store.set("settings", settings);
@@ -638,23 +675,53 @@ function stopAll() {
 }
 
 // ---------------------------------------------------------------- wiring
-document.querySelectorAll(".modes button").forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
+$("voiceBtn").onclick = () => setMode("continuous");
+$("endVoice").onclick = () => { stopAll(); setMode("text"); };
+$("micToggle").onclick = () => setMicPaused(!state.micPaused);
+$("textInput").addEventListener("input", syncComposer);
 $("langSelect").onchange = (e) => setLanguage(e.target.value);
 $("muteBtn").onclick = () => setMuted(!settings.muted);
 $("stopBtn").onclick = stopAll;
-$("textBar").onsubmit = (e) => { e.preventDefault(); const t = $("textInput").value; $("textInput").value = ""; handleInput(t, false); };
+$("textBar").onsubmit = (e) => { e.preventDefault(); const t = $("textInput").value; $("textInput").value = ""; syncComposer(); handleInput(t, false); };
 
-const hold = $("holdBtn");
-hold.addEventListener("pointerdown", (e) => { e.preventDefault(); hold.setPointerCapture(e.pointerId); pttStart(); });
-hold.addEventListener("pointerup", pttStop);
-hold.addEventListener("pointercancel", pttStop);
-hold.addEventListener("contextmenu", (e) => e.preventDefault());
+// Mic button: hold to talk and release to send, or tap once to start and tap again to send.
+const TAP_MS = 350;
+const mic = $("micBtn");
+let pressedAt = 0, pressStopped = false;
+mic.addEventListener("pointerdown", (e) => {
+  if (e.button > 0) return;
+  e.preventDefault();
+  pressStopped = false;
+  if (ptt) { pressStopped = true; pttStop(); return; }       // second tap sends
+  mic.setPointerCapture(e.pointerId);
+  pressedAt = Date.now();
+  pttStart();
+});
+mic.addEventListener("pointerup", () => {
+  if (pressStopped || !ptt) return;
+  if (Date.now() - pressedAt < TAP_MS) { pttTap = true; $("recText").textContent = recHint(); }
+  else pttStop();
+});
+mic.addEventListener("pointercancel", () => { if (!pttTap) pttStop(); });
+mic.addEventListener("contextmenu", (e) => e.preventDefault());
+mic.addEventListener("keydown", (e) => {                       // keyboard: Enter/Space toggles
+  if (e.key !== "Enter" && e.key !== " ") return;
+  e.preventDefault(); e.stopPropagation();
+  if (e.repeat) return;
+  if (ptt) pttStop(); else { pttStart(); pttTap = true; $("recText").textContent = recHint(); }
+});
 const typing = () => ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
 document.addEventListener("keydown", (e) => {
-  if (e.code === "Space" && settings.mode === "ptt" && !typing() && !e.repeat) { e.preventDefault(); pttStart(); }
-  if (e.key === "Escape") { if (drawer.classList.contains("open")) setDrawer(false); else stopAll(); }
+  const free = settings.mode === "text" && !typing() && !document.activeElement?.closest("button");
+  if (e.code === "Space" && free && !e.repeat) { e.preventDefault(); pttStart(); }
+  if (e.key === "Escape") {
+    if (drawer.classList.contains("open")) setDrawer(false);
+    else if (ptt) pttCancel();
+    else if (state.busy || speaker.active) stopAll();
+    else if (settings.mode === "continuous") setMode("text");
+  }
 });
-document.addEventListener("keyup", (e) => { if (e.code === "Space" && settings.mode === "ptt" && !typing()) { e.preventDefault(); pttStop(); } });
+document.addEventListener("keyup", (e) => { if (e.code === "Space" && ptt && !pttTap) { e.preventDefault(); pttStop(); } });
 
 const drawer = $("drawer");
 function setDrawer(open) {
@@ -687,12 +754,12 @@ $("clearBtn").onclick = () => {
   if (settings.language !== "auto") state.lastLang = settings.language;
   setMuted(settings.muted);
   renderMemory();
-  if (!SR) document.querySelectorAll('.modes button:not([data-mode="text"])').forEach((b) => { b.disabled = true; b.title = "Needs Chrome or Edge"; });
+  if (!SR) ["micBtn", "voiceBtn"].forEach((id) => { $(id).disabled = true; $(id).title = "Voice needs Chrome or Edge"; });
   try {
     const res = await fetch("/api/ping", { method: "POST", headers: { "X-Access-Code": accessCode } });
     if (res.status === 401) await askForCode(Boolean(accessCode));
   } catch { info("Can't reach the server. Check your connection."); }
-  // Voice modes need a click first (microphone permission, sound), so start in text mode
-  // unless a voice mode was chosen last time.
-  setMode(SR ? settings.mode : "text", false);
+  // Never start listening on page load: voice starts only when the user presses a button.
+  setMode("text", false);
+  syncComposer();
 })();

@@ -29,8 +29,11 @@ Get a key at https://aistudio.google.com/apikey. Speech recognition (Google Web 
 
 The same assistant also runs as a website, deployed on Vercel from this repo (every push to `main` redeploys it).
 - Open it in **Chrome or Edge** (desktop or Android). Voice input uses the browser's speech recognition; other browsers get text mode only.
-- Modes, voice commands, the wake word, interrupting by voice, English/Urdu and learning work as in the desktop app.
-- Each reply has **Good answer** and **Correct** buttons. What it learns is saved in that browser only. The menu (☰) shows it and can download it as a fine-tuning dataset.
+- Nothing listens until you press a button:
+  - **Mic button** in the message box: hold it while you speak and release to send, or tap once to start and tap again to send. Holding the space bar does the same.
+  - **Voice chat button** (the wave, shown while the box is empty): a hands-free conversation like the desktop's continuous mode. Talk to interrupt. The mic button there turns the microphone off; **End** goes back to typing.
+- Voice commands, the wake word (voice chat only), English/Urdu and learning work as in the desktop app.
+- Each reply has **Good answer** and **Correct** buttons. What it learns is saved in that browser only. The settings menu shows it and can download it as a fine-tuning dataset.
 - Auto language: the browser can only listen in one language at a time, so it listens in the language you used last. Say "switch to Urdu" or pick the language from the menu to change it.
 - `api/index.py` is the server (Gemini through `brain.py`, voice through gTTS); `public/` is the page.
 
