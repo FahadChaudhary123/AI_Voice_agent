@@ -161,3 +161,14 @@ def test_search_and_functions_combination_rejected(make_brain):
 def test_system_prompt_has_current_date(make_brain):
     b = make_brain({"main": ["ok:x"]})
     assert time.strftime("%Y") in b._system_instruction("what day is it")
+
+
+def test_auto_mode_adds_english_hint_to_latin_text(make_brain):
+    b = make_brain({"main": ["ok:Your name is Fahad"]})
+    b.language = "auto"
+    b.ask("What is my name?")
+    b.ask("میرا نام کیا ہے؟")
+    first, second = (c[-1].parts[0].text for c in b.client.models.contents)
+    assert "reply in English" in first
+    assert second == "میرا نام کیا ہے؟"
+    assert b.history[0].parts[0].text == "What is my name?"  # the hint isn't kept in history

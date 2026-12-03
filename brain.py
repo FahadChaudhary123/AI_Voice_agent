@@ -19,7 +19,7 @@ from google import genai
 from google.genai import types
 
 import tools
-from language import reply_instruction
+from language import reply_instruction, script_hint
 from learning import LearningMemory
 
 SYSTEM_PROMPT = (
@@ -200,6 +200,8 @@ class GeminiBrain:
         what the user said); not stored in the conversation history.
         If Gemini calls a tool (e.g. get_weather), it is run and the answer continues.
         """
+        if note is None and self.language == "auto":
+            note = script_hint(text)
         prompt = f"{text}\n\n{note}" if note else text
         contents = self.history + [types.Content(role="user", parts=[types.Part(text=prompt)])]
         cfg = dict(system_instruction=self._system_instruction(text), temperature=0.7)

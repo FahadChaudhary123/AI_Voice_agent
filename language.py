@@ -31,6 +31,15 @@ def reply_instruction(setting: str) -> str:
     return "Reply in English."
 
 
+def script_hint(text: str) -> str | None:
+    """In auto mode, a reminder for a typed message in English letters: Gemini otherwise
+    sometimes answers simple English questions in Urdu (e.g. when the user's name is Urdu)."""
+    if script_language(text) == "ur":
+        return None
+    return ("[The user wrote this in English letters. If it is English, reply in English. "
+            "Only if it is Urdu written in English letters (Roman Urdu), reply in Urdu script.]")
+
+
 def both_readings_note(chosen: str, alternatives: dict[str, str]) -> str | None:
     """In auto mode, tell Gemini every reading of the speech, so it can tell which
     language was really spoken (the Urdu recogniser writes English speech in Urdu

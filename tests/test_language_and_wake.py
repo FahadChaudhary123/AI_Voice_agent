@@ -64,3 +64,9 @@ def test_wake_disabled_passes_everything():
     w = WakeWord("")
     assert not w.enabled
     assert w.match("anything at all") == (True, "anything at all")
+
+
+def test_script_hint_only_for_latin_text():
+    from language import script_hint
+    assert "reply in English" in script_hint("What is my name?")
+    assert script_hint("میرا نام کیا ہے؟") is None
