@@ -499,6 +499,7 @@ function resetConversation() {
 
 // ---------------------------------------------------------------- listening
 let live = null;       // continuous recogniser
+let liveInterim = "";  // words heard in voice chat that the browser hasn't finalised yet
 let ptt = null;        // push-to-talk recogniser
 let micBlocked = false;
 
@@ -536,19 +537,32 @@ function startLive() {
       if (res.isFinal) onHeard(res[0].transcript);
       else interim += res[0].transcript;
     }
-    if (!speaker.active && !state.busy) $("interim").textContent = interim;
+    if (!speaker.active && !state.busy) { liveInterim = interim.trim(); $("interim").textContent = interim; }
+    $("voiceSend").disabled = !liveInterim;
   };
   r.onerror = micError;
   r.onend = () => { if (live === r) { live = null; if (settings.mode === "continuous" && !micBlocked) setTimeout(startLive, 250); } updateStatus(); };
   try { r.start(); live = r; micBlocked = false; } catch { /* already starting */ }
   updateStatus();
 }
-function stopLive() { const r = live; live = null; if (r) { r.onend = null; try { r.abort(); } catch { /* ignore */ } } $("interim").textContent = ""; updateStatus(); }
+function stopLive() {
+  const r = live; live = null;
+  if (r) { r.onend = null; try { r.abort(); } catch { /* ignore */ } }
+  liveInterim = ""; $("interim").textContent = ""; $("voiceSend").disabled = true;
+  updateStatus();
+}
+// Send button in voice chat: don't wait for the pause, send what was heard so far.
+function sendLiveNow() {
+  const text = liveInterim;
+  if (!text || !live) return;
+  restartLive();             // drops the unfinished phrase so it isn't sent twice
+  onHeard(text);
+}
 function restartLive() { stopLive(); startLive(); }
 
 function onHeard(text) {
   text = text.trim();
-  $("interim").textContent = "";
+  liveInterim = ""; $("interim").textContent = ""; $("voiceSend").disabled = true;
   if (!text || state.busy) return;
   if (speaker.recentlySpoke && isEcho(text, speaker.echoText)) return;  // our own voice coming back through the mic
   if (speaker.active) {
@@ -572,9 +586,11 @@ function setRecording(on) {
   $("textInput").hidden = on;
   $("micBtn").classList.toggle("active", on);
   $("micBtn").title = on ? "Send what I said" : "Hold to talk, or tap to dictate";
-  if (!on) syncComposer();
+  $("recCancel").hidden = !on;
+  $("recSend").hidden = !on;
+  if (on) { $("sendBtn").hidden = true; $("voiceBtn").hidden = true; } else syncComposer();
 }
-const recHint = () => (pttTap ? "Listening… tap the mic to send" : "Listening… release to send");
+const recHint = () => (pttTap ? "Listening… tap send when you're done" : "Listening… release to send");
 function pttStart() {
   if (ptt || !SR || state.busy || settings.mode === "continuous") return;
   speaker.cancel();
@@ -678,6 +694,9 @@ function stopAll() {
 $("voiceBtn").onclick = () => setMode("continuous");
 $("endVoice").onclick = () => { stopAll(); setMode("text"); };
 $("micToggle").onclick = () => setMicPaused(!state.micPaused);
+$("voiceSend").onclick = sendLiveNow;
+$("recCancel").onclick = pttCancel;
+$("recSend").onclick = pttStop;
 $("textInput").addEventListener("input", syncComposer);
 $("langSelect").onchange = (e) => setLanguage(e.target.value);
 $("muteBtn").onclick = () => setMuted(!settings.muted);

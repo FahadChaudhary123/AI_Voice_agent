@@ -85,6 +85,7 @@
           <p class="interim" id="interim" dir="auto"></p>
           <div class="voice-controls">
             <button type="button" id="micToggle" class="round" title="Turn off microphone" aria-pressed="false"><svg><use href="#i-mic"/></svg></button>
+            <button type="button" id="voiceSend" class="round send-now" title="Send what I've said now" disabled><svg><use href="#i-send"/></svg><span>Send</span></button>
             <button type="button" id="endVoice" class="round end" title="End voice chat"><svg><use href="#i-x"/></svg><span>End</span></button>
           </div>
         </div>
@@ -92,9 +93,11 @@
         <form id="textBar" class="composer" autocomplete="off">
           <div class="rec" id="recBar" hidden><span class="rec-dot" aria-hidden="true"></span><span id="recText" dir="auto">Listening</span></div>
           <input id="textInput" type="text" dir="auto" placeholder="Message the assistant" aria-label="Message">
+          <button type="button" id="recCancel" class="mic" title="Cancel" aria-label="Cancel recording" hidden><svg><use href="#i-x"/></svg></button>
           <button type="button" id="micBtn" class="mic" title="Hold to talk, or tap to dictate" aria-label="Talk"><svg><use href="#i-mic"/></svg></button>
           <button type="submit" id="sendBtn" class="send" aria-label="Send" hidden><svg><use href="#i-send"/></svg></button>
           <button type="button" id="voiceBtn" class="send voice-start" title="Start voice chat" aria-label="Start voice chat"><svg><use href="#i-wave"/></svg></button>
+          <button type="button" id="recSend" class="send" title="Send what I said" aria-label="Send what I said" hidden><svg><use href="#i-send"/></svg></button>
         </form>
         <p class="fineprint">Replies come from Gemini and can be wrong. What I learn is saved in this browser only.</p>
       </div>

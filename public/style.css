@@ -244,6 +244,8 @@ body[data-status="paused"] .orb, body[data-status="idle"] .orb { filter: graysca
 .round svg { width: 20px; height: 20px; }
 .round:hover { background: var(--border); }
 .round[aria-pressed="true"] { background: color-mix(in srgb, var(--red) 12%, var(--surface)); color: var(--red); border-color: color-mix(in srgb, var(--red) 30%, var(--border)); }
+.round.send-now { background: linear-gradient(135deg, var(--accent), var(--accent-2)); border-color: transparent; color: #fff; padding: 0 18px 0 14px; }
+.round.send-now:disabled { background: var(--surface-2); border-color: var(--border); color: var(--muted); cursor: default; }
 .round.end { background: var(--red); border-color: var(--red); color: #fff; padding: 0 18px 0 14px; }
 .round.end:hover { filter: brightness(.94); }
 
