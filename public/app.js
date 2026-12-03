@@ -11,6 +11,7 @@ const LANG_NAMES = { en: "English", ur: "Urdu", auto: "English + Urdu" };
 const AUTO_LEARN_EVERY = 6;
 const FOLLOW_UP_MS = 8000;
 const MAX_HISTORY = 24;
+const ECHO_GRACE_MS = 6000;  // after speaking, transcripts matching our own words are ignored this long
 
 // ---------------------------------------------------------------- storage
 const store = {
@@ -155,8 +156,12 @@ const cleanForSpeech = (t) => t.replace(/```[\s\S]*?```/g, " (code omitted) ").r
 
 const speaker = {
   audio: new Audio(),
-  buf: "", first: true, queue: [], playing: false, gen: 0, spoken: "",
-  begin() { this.cancel(); this.buf = ""; this.first = true; this.spoken = ""; },
+  buf: "", first: true, queue: [], playing: false, gen: 0, spoken: "", prevSpoken: "", endedAt: 0,
+  begin() { this.cancel(); this.buf = ""; this.first = true; if (this.spoken) this.prevSpoken = this.spoken; this.spoken = ""; },
+  // What the mic may still be hearing of our own voice: the browser delivers a transcript
+  // a moment after the audio stops, so the echo check must outlast playback.
+  get echoText() { return this.prevSpoken + " " + this.spoken; },
+  get recentlySpoke() { return this.active || Date.now() - this.endedAt < ECHO_GRACE_MS; },
   feed(piece) {
     if (settings.muted) return;
     this.buf += piece;
@@ -178,7 +183,7 @@ const speaker = {
   },
   async next() {
     const item = this.queue.shift();
-    if (!item) { this.playing = false; updateStatus(); onSpeechDone(); return; }
+    if (!item) { this.playing = false; this.endedAt = Date.now(); updateStatus(); onSpeechDone(); return; }
     this.playing = true; updateStatus();
     let url;
     try { url = await item.audioUrl; } catch { if (item.gen === this.gen) this.next(); return; }
@@ -191,7 +196,7 @@ const speaker = {
   cancel() {
     this.gen++; this.queue = []; this.buf = "";
     this.audio.pause(); this.audio.removeAttribute("src");
-    if (this.playing) { this.playing = false; updateStatus(); }
+    if (this.playing) { this.playing = false; this.endedAt = Date.now(); updateStatus(); }
   },
   get active() { return this.playing || this.queue.length > 0; },
 };
@@ -205,43 +210,73 @@ document.addEventListener("pointerdown", () => {
 
 function onSpeechDone() {
   if (settings.mode === "continuous" && settings.wakeOn) state.followUpUntil = Date.now() + FOLLOW_UP_MS;
+  // Drop whatever the recogniser half-heard of our own voice, so it can't come back as "you said".
+  if (live) setTimeout(() => { if (live && !speaker.active) restartLive(); }, 300);
 }
 
 // ---------------------------------------------------------------- chat view
 const chat = $("chat");
+const thread = $("thread");
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", "#i-" + name);
+  svg.append(use);
+  return svg;
+}
+function el(tag, cls, ...children) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  e.append(...children);
+  return e;
+}
+function scrollDown() { thread.scrollTop = thread.scrollHeight; }
+function updateWelcome() { $("welcome").hidden = chat.children.length > 0; }
+
 function addMsg(kind, text = "", { voice = false } = {}) {
-  const el = document.createElement("div");
-  el.className = "msg " + kind;
-  if (kind === "user" && voice) {
-    const via = document.createElement("span"); via.className = "via"; via.textContent = "🎤 said";
-    el.append(via);
+  const msg = el("div", "msg " + kind);
+  const body = el("div", "body");
+  if (kind === "user") {
+    const bubble = el("div", "bubble");
+    if (voice) bubble.append(el("div", "via", icon("mic"), "Voice"));
+    bubble.append(body);
+    msg.append(bubble);
+  } else if (kind === "agent") {
+    msg.append(el("div", "avatar", icon("wave")), el("div", "content", body));
+  } else {
+    msg.append(body);
   }
-  const body = document.createElement("div"); body.className = "body";
-  el.append(body);
-  setText(el, text);
-  chat.append(el);
-  chat.scrollTop = chat.scrollHeight;
-  return el;
+  chat.append(msg);
+  setText(msg, text);
+  updateWelcome();
+  return msg;
 }
-function setText(el, text) {
-  el.querySelector(".body").textContent = text;
-  el.dir = text && scriptLanguage(text) === "ur" ? "rtl" : "ltr";
-  chat.scrollTop = chat.scrollHeight;
+function setText(msg, text) {
+  msg.querySelector(".body").textContent = text;
+  msg.querySelector(".body").dir = text && scriptLanguage(text) === "ur" ? "rtl" : "ltr";  // only the text runs right to left, not the layout
+  scrollDown();
 }
-const info = (text) => addMsg("info", text);
+const info = (text, cls = "") => addMsg(("info " + cls).trim(), text);
 function agentSay(text) { addMsg("agent", text); speaker.say(text); }
 
-function addActions(el, exchange) {
-  const bar = document.createElement("div"); bar.className = "actions";
-  const good = document.createElement("button"); good.type = "button"; good.textContent = "👍 Good answer";
-  good.onclick = () => { addExample(exchange.user, exchange.assistant, "liked"); good.classList.add("done"); good.textContent = "👍 Saved"; };
-  const fix = document.createElement("button"); fix.type = "button"; fix.textContent = "✎ Correct";
+function addActions(msg, exchange) {
+  const good = el("button", "", icon("thumb"), "Good answer");
+  good.type = "button"; good.title = "Save this answer so I answer like this next time";
+  good.onclick = () => {
+    addExample(exchange.user, exchange.assistant, "liked");
+    good.classList.add("done"); good.lastChild.textContent = "Saved";
+  };
+  const fix = el("button", "", icon("pencil"), "Correct");
+  fix.type = "button"; fix.title = "Teach me a better answer";
   fix.onclick = () => {
     const better = prompt("What should the answer have been?", exchange.assistant);
-    if (better && better.trim()) { correct(exchange, better.trim()); fix.classList.add("done"); fix.textContent = "✎ Corrected"; }
+    if (better && better.trim()) {
+      correct(exchange, better.trim());
+      setText(msg, better.trim());
+      fix.classList.add("done"); fix.lastChild.textContent = "Corrected";
+    }
   };
-  bar.append(good, fix);
-  el.append(bar);
+  (msg.querySelector(".content") || msg).append(el("div", "actions", good, fix));
 }
 
 // ---------------------------------------------------------------- memory
@@ -276,11 +311,11 @@ function renderMemory() {
     list.append(li);
   }
   memory.facts.forEach((f, i) => {
-    const li = document.createElement("li");
-    const span = document.createElement("span"); span.textContent = f.text; span.dir = "auto";
-    const del = document.createElement("button"); del.type = "button"; del.textContent = "✕"; del.title = "Forget this";
+    const span = el("span", "", f.text); span.dir = "auto";
+    if (f.source === "auto") span.append(el("span", "tag", "learned"));
+    const del = el("button", "", icon("x")); del.type = "button"; del.title = "Forget this";
     del.onclick = () => { memory.facts.splice(i, 1); saveMemory(); };
-    li.append(span, del); list.append(li);
+    list.append(el("li", "", span, del));
   });
   const n = memory.examples.length;
   $("exampleCount").textContent = n ? `${n} saved answer${n === 1 ? "" : "s"}.` : "No saved answers yet.";
@@ -316,7 +351,7 @@ async function exportDataset() {
 async function converse(text, voice) {
   speaker.begin();
   state.busy = true; updateStatus();
-  const el = addMsg("agent", "");
+  const msgEl = addMsg("agent", "");
   const controller = new AbortController();
   state.abort = controller;
   let reply = "", failed = null;
@@ -342,11 +377,9 @@ async function converse(text, voice) {
         const line = pending.slice(0, nl); pending = pending.slice(nl + 1);
         if (!line.trim()) continue;
         const ev = JSON.parse(line);
-        if (ev.type === "text") { reply += ev.text; setText(el, reply); speaker.feed(ev.text); }
+        if (ev.type === "text") { reply += ev.text; setText(msgEl, reply); speaker.feed(ev.text); }
         else if (ev.type === "tool" && ev.name === "get_weather") {
-          const t = document.createElement("span"); t.className = "tool";
-          t.textContent = `Checking the weather for ${ev.args.city || "?"}…`;
-          el.prepend(t);
+          msgEl.querySelector(".content").prepend(el("div", "tool", icon("cloud"), `Checking the weather for ${ev.args.city || "?"}…`));
         } else if (ev.type === "error") failed = ev.message;
       }
     }
@@ -355,9 +388,9 @@ async function converse(text, voice) {
     else failed = e.message || String(e);
   }
   state.busy = false; state.abort = null;
-  el.querySelector(".tool")?.remove();
+  msgEl.querySelector(".tool")?.remove();
   if (!reply.trim()) {
-    el.remove();
+    msgEl.remove();
     if (failed !== "stopped") addMsg("info error", `Couldn't get an answer: ${failed || "empty reply"}. Try again in a moment.`);
     updateStatus();
     return;
@@ -365,7 +398,7 @@ async function converse(text, voice) {
   speaker.end();
   reply = reply.trim();
   const exchange = { user: text, assistant: reply };
-  addActions(el, exchange);
+  addActions(msgEl, exchange);
   state.lastExchange = exchange;
   state.history.push({ role: "user", text }, { role: "model", text: reply });
   state.history = state.history.slice(-MAX_HISTORY);
@@ -429,14 +462,14 @@ function slashCommand(line) {
   const [cmd, ...rest] = line.slice(1).split(" ");
   const arg = rest.join(" ").trim();
   switch (cmd.toLowerCase()) {
-    case "help": info(HELP); break;
+    case "help": info(HELP, "block"); break;
     case "mode": if (["text", "ptt", "continuous"].includes(arg)) setMode(arg); else info("Use /mode text, /mode ptt or /mode continuous."); break;
     case "lang": if (["en", "ur", "auto"].includes(arg)) setLanguage(arg, true); else info("Use /lang en, /lang ur or /lang auto."); break;
     case "remember": arg ? remember(arg) : info("Usage: /remember <fact>"); break;
     case "forget": arg ? forgetSay(arg) : info("Usage: /forget <topic>"); break;
     case "good": markGood(); break;
     case "correct": arg ? applyCorrection(arg) : info("Usage: /correct <better answer>"); break;
-    case "facts": info(memory.facts.length ? memory.facts.map((f) => "• " + f.text).join("\n") : "I haven't learned anything yet."); break;
+    case "facts": info(memory.facts.length ? memory.facts.map((f) => "• " + f.text).join("\n") : "I haven't learned anything yet.", "block"); break;
     case "export": exportDataset(); break;
     case "reset": resetConversation(); break;
     case "mute": setMuted(true); break;
@@ -460,6 +493,7 @@ function resetConversation() {
   stopAll();
   state.history = []; state.lastExchange = null; state.recentTurns = []; state.turnsSinceLearn = 0;
   chat.replaceChildren();
+  updateWelcome();
   info("New conversation. What I've learned about you is kept.");
 }
 
@@ -516,10 +550,10 @@ function onHeard(text) {
   text = text.trim();
   $("interim").textContent = "";
   if (!text || state.busy) return;
+  if (speaker.recentlySpoke && isEcho(text, speaker.echoText)) return;  // our own voice coming back through the mic
   if (speaker.active) {
-    if (isEcho(text, speaker.spoken)) return;   // our own voice coming back through the mic
     speaker.cancel();
-    info("(interrupted)");
+    info("Interrupted");
   }
   if (settings.wakeOn && Date.now() > state.followUpUntil) {
     const { heard, rest } = wakeMatch(text);
@@ -543,13 +577,13 @@ function pttStart() {
   };
   r.onerror = micError;
   r.onend = () => {
-    ptt = null; $("holdBtn").classList.remove("active"); $("holdBtn").textContent = "Hold to talk";
+    ptt = null; $("holdBtn").classList.remove("active"); $("holdLabel").textContent = "Hold to talk";
     $("interim").textContent = ""; updateStatus();
     if (heard.trim()) handleInput(heard, true);
   };
   try { r.start(); } catch { return; }
   ptt = r;
-  $("holdBtn").classList.add("active"); $("holdBtn").textContent = "Listening… release to send";
+  $("holdBtn").classList.add("active"); $("holdLabel").textContent = "Listening… release to send";
   updateStatus();
 }
 function pttStop() { if (ptt) try { ptt.stop(); } catch { /* ignore */ } }
@@ -576,7 +610,7 @@ function setMode(mode, announce = true) {
   $("textBar").hidden = false;
   $("pttBar").hidden = mode !== "ptt";
   $("liveBar").hidden = mode !== "continuous";
-  $("textInput").placeholder = mode === "text" ? "Type a message, or /help" : "Or type here";
+  $("textInput").placeholder = mode === "text" ? "Message the assistant, or type /help" : "Or type a message";
   if (mode === "continuous") { micBlocked = false; startLive(); } else stopLive();
   if (mode !== "ptt") pttStop();
   updateHint();
@@ -593,7 +627,7 @@ function setLanguage(lang, announce = false) {
 function setMuted(on) {
   settings.muted = on; store.set("settings", settings);
   if (on) speaker.cancel();
-  $("muteBtn").textContent = on ? "🔇" : "🔊";
+  $("muteBtn").querySelector("use").setAttribute("href", on ? "#i-mute" : "#i-vol");
   $("muteBtn").setAttribute("aria-pressed", String(on));
   $("muteBtn").title = on ? "Unmute voice" : "Mute voice";
 }
@@ -618,20 +652,30 @@ hold.addEventListener("contextmenu", (e) => e.preventDefault());
 const typing = () => ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
 document.addEventListener("keydown", (e) => {
   if (e.code === "Space" && settings.mode === "ptt" && !typing() && !e.repeat) { e.preventDefault(); pttStart(); }
-  if (e.key === "Escape") stopAll();
+  if (e.key === "Escape") { if (drawer.classList.contains("open")) setDrawer(false); else stopAll(); }
 });
 document.addEventListener("keyup", (e) => { if (e.code === "Space" && settings.mode === "ptt" && !typing()) { e.preventDefault(); pttStop(); } });
 
 const drawer = $("drawer");
-$("menuBtn").onclick = () => { drawer.hidden = !drawer.hidden; };
-$("closeDrawer").onclick = () => { drawer.hidden = true; };
+function setDrawer(open) {
+  drawer.classList.toggle("open", open);
+  drawer.inert = !open;
+  drawer.setAttribute("aria-hidden", String(!open));
+  $("scrim").hidden = !open;
+  $("menuBtn").setAttribute("aria-expanded", String(open));
+  (open ? $("closeDrawer") : $("menuBtn")).focus();
+}
+$("menuBtn").onclick = () => setDrawer(!drawer.classList.contains("open"));
+$("closeDrawer").onclick = () => setDrawer(false);
+$("scrim").onclick = () => setDrawer(false);
+document.querySelectorAll(".chip").forEach((c) => (c.onclick = () => handleInput(c.dataset.say, false)));
 $("wakeOn").checked = settings.wakeOn;
 $("wakePhrase").value = settings.wakePhrase;
 $("wakeOn").onchange = (e) => { settings.wakeOn = e.target.checked; store.set("settings", settings); updateHint(); };
 $("wakePhrase").onchange = (e) => { settings.wakePhrase = e.target.value.trim() || "hey assistant"; e.target.value = settings.wakePhrase; store.set("settings", settings); updateHint(); };
 $("factForm").onsubmit = (e) => { e.preventDefault(); const t = $("factInput").value; $("factInput").value = ""; if (t.trim()) addFact(t); };
 $("exportBtn").onclick = exportDataset;
-$("resetBtn").onclick = () => { drawer.hidden = true; resetConversation(); };
+$("resetBtn").onclick = () => { setDrawer(false); resetConversation(); };
 $("clearBtn").onclick = () => {
   if (!confirm("Erase everything I've learned about you in this browser?")) return;
   memory.facts = []; memory.examples = []; saveMemory(); info("Memory erased.");
@@ -651,7 +695,4 @@ $("clearBtn").onclick = () => {
   // Voice modes need a click first (microphone permission, sound), so start in text mode
   // unless a voice mode was chosen last time.
   setMode(SR ? settings.mode : "text", false);
-  info(settings.mode === "text"
-    ? "Hi! Type a message, or pick Push to talk or Continuous to use your voice. Type /help for commands."
-    : "Hi! I'm listening. Type /help for commands.");
 })();

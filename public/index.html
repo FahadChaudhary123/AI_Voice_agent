@@ -5,103 +5,154 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Voice assistant</title>
   <meta name="description" content="Bilingual English/Urdu voice assistant powered by Gemini.">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='11' y='3' width='10' height='17' rx='5' fill='%232563EB'/%3E%3Cpath d='M7 15a9 9 0 0 0 18 0M16 24v5' stroke='%232563EB' stroke-width='2.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+  <meta name="theme-color" content="#0B0D12" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#F7F8FA" media="(prefers-color-scheme: light)">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%234F46E5'/%3E%3Cpath d='M8 14v4M12 10v12M16 7v18M20 11v10M24 14v4' stroke='white' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Nastaliq+Urdu:wght@400;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/style.css">
 </head>
-<body>
-  <header class="top">
-    <div class="brand">
-      <span class="dot" id="statusDot" aria-hidden="true"></span>
-      <div>
-        <h1>Voice assistant</h1>
-        <p class="status" id="statusText" aria-live="polite">Ready</p>
+<body data-status="idle">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-wave" viewBox="0 0 24 24"><path d="M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3"/></symbol>
+      <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></symbol>
+      <symbol id="i-vol" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></symbol>
+      <symbol id="i-mute" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="m22 9-6 6M16 9l6 6"/></symbol>
+      <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/></symbol>
+      <symbol id="i-send" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7M12 19V5"/></symbol>
+      <symbol id="i-thumb" viewBox="0 0 24 24"><path d="M7 10v12M15 5.9 14 10h5.8a2 2 0 0 1 1.9 2.6l-2.3 8a2 2 0 0 1-1.9 1.4H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.8a2 2 0 0 0 1.7-1.1L12 2a3.1 3.1 0 0 1 3 3.9Z"/></symbol>
+      <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+      <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+      <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20"/></symbol>
+      <symbol id="i-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+      <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M17.5 19H9a7 7 0 1 1 6.7-9h1.8a4.5 4.5 0 1 1 0 9Z"/></symbol>
+      <symbol id="i-brain" viewBox="0 0 24 24"><path d="M12 18V5M15 13a4.2 4.2 0 0 1-3-4 4.2 4.2 0 0 1-3 4M17.6 6.5A3 3 0 0 0 12 5a3 3 0 0 0-5.6 1.5M18 18a4 4 0 0 0 2-7.5M6 18a4 4 0 0 1-2-7.5M18 18a4 4 0 0 1-6 0 4 4 0 0 1-6 0"/></symbol>
+      <symbol id="i-chat" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></symbol>
+    </defs>
+  </svg>
+
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo" aria-hidden="true"><svg><use href="#i-wave"/></svg></div>
+        <div class="brand-text">
+          <h1>Voice assistant</h1>
+          <p class="status"><span class="dot" id="statusDot" aria-hidden="true"></span><span id="statusText" aria-live="polite">Ready</span></p>
+        </div>
       </div>
-    </div>
-    <div class="controls">
-      <div class="modes" role="radiogroup" aria-label="Mode">
-        <button type="button" role="radio" data-mode="continuous">Continuous</button>
-        <button type="button" role="radio" data-mode="ptt">Push to talk</button>
-        <button type="button" role="radio" data-mode="text">Text</button>
+
+      <div class="toolbar">
+        <div class="segmented modes" role="radiogroup" aria-label="Mode">
+          <button type="button" role="radio" data-mode="continuous" aria-label="Continuous"><svg><use href="#i-wave"/></svg><span class="long">Continuous</span><span class="short">Live</span></button>
+          <button type="button" role="radio" data-mode="ptt" aria-label="Push to talk"><svg><use href="#i-mic"/></svg><span class="long">Push to talk</span><span class="short">Hold</span></button>
+          <button type="button" role="radio" data-mode="text"><svg><use href="#i-chat"/></svg><span>Text</span></button>
+        </div>
+        <label class="select">
+          <svg class="lead"><use href="#i-globe"/></svg>
+          <select id="langSelect" aria-label="Language">
+            <option value="auto">English + Urdu</option>
+            <option value="en">English</option>
+            <option value="ur">Urdu</option>
+          </select>
+          <svg class="chev"><use href="#i-chev"/></svg>
+        </label>
+        <button type="button" class="icon-btn" id="muteBtn" aria-pressed="false" title="Mute voice"><svg><use href="#i-vol"/></svg></button>
+        <button type="button" class="icon-btn" id="menuBtn" title="Memory and settings" aria-controls="drawer" aria-expanded="false"><svg><use href="#i-sliders"/></svg></button>
       </div>
-      <label class="lang">
-        <span class="sr-only">Language</span>
-        <select id="langSelect" aria-label="Language">
-          <option value="auto">English + Urdu</option>
-          <option value="en">English</option>
-          <option value="ur">اردو Urdu</option>
-        </select>
-      </label>
-      <button type="button" class="icon-btn" id="muteBtn" aria-pressed="false" title="Mute voice">🔊</button>
-      <button type="button" class="icon-btn" id="menuBtn" title="Memory and settings" aria-controls="drawer">☰</button>
-    </div>
-  </header>
+    </header>
 
-  <main id="chat" class="chat" aria-live="polite"></main>
+    <main class="thread" id="thread">
+      <section class="welcome" id="welcome">
+        <div class="welcome-logo" aria-hidden="true"><svg><use href="#i-wave"/></svg></div>
+        <h2>How can I help?</h2>
+        <p>Talk or type in English or Urdu. I remember what you teach me.</p>
+        <div class="chips">
+          <button type="button" class="chip" data-say="What's the weather in Lahore today?"><svg><use href="#i-cloud"/></svg>What's the weather in Lahore today?</button>
+          <button type="button" class="chip" data-say="آج کون سی تاریخ ہے؟" dir="rtl" lang="ur">آج کون سی تاریخ ہے؟</button>
+          <button type="button" class="chip" data-say="Remember that I prefer short answers"><svg><use href="#i-brain"/></svg>Remember that I prefer short answers</button>
+          <button type="button" class="chip" data-say="Give me three tips to stay focused while studying."><svg><use href="#i-chat"/></svg>Give me three tips to stay focused</button>
+        </div>
+      </section>
+      <div class="messages" id="chat" aria-live="polite"></div>
+    </main>
 
-  <footer class="bottom">
-    <button type="button" id="stopBtn" class="stop" hidden>Stop speaking</button>
+    <footer class="dock">
+      <div class="dock-inner">
+        <button type="button" id="stopBtn" class="stop-pill" hidden><svg><use href="#i-stop"/></svg>Stop</button>
 
-    <form id="textBar" class="text-bar" autocomplete="off">
-      <input id="textInput" type="text" dir="auto" placeholder="Type a message, or /help" aria-label="Message">
-      <button type="submit" class="primary">Send</button>
-    </form>
+        <div id="liveBar" class="voice-card" hidden>
+          <div class="wave" id="orb" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+          <div class="voice-text">
+            <p class="voice-title" id="liveHint">Listening</p>
+            <p class="interim" id="interim" dir="auto"></p>
+          </div>
+        </div>
 
-    <div id="pttBar" class="voice-bar" hidden>
-      <button type="button" id="holdBtn" class="hold">Hold to talk</button>
-      <p class="hint">Or hold the space bar</p>
-    </div>
+        <div id="pttBar" class="ptt" hidden>
+          <button type="button" id="holdBtn" class="hold"><svg><use href="#i-mic"/></svg><span id="holdLabel">Hold to talk</span></button>
+          <p class="hint">Hold the button or the space bar while you speak</p>
+        </div>
 
-    <div id="liveBar" class="voice-bar" hidden>
-      <div class="orb" id="orb" aria-hidden="true"><span></span></div>
-      <p class="hint" id="liveHint">Listening. Just talk.</p>
-      <p class="interim" id="interim" dir="auto"></p>
-    </div>
-  </footer>
+        <form id="textBar" class="composer" autocomplete="off">
+          <input id="textInput" type="text" dir="auto" placeholder="Message the assistant" aria-label="Message">
+          <button type="submit" class="send" aria-label="Send"><svg><use href="#i-send"/></svg></button>
+        </form>
+        <p class="fineprint">Replies come from Gemini and can be wrong. What I learn is saved in this browser only.</p>
+      </div>
+    </footer>
+  </div>
 
-  <aside id="drawer" class="drawer" hidden aria-label="Memory and settings">
+  <div class="scrim" id="scrim" hidden></div>
+  <aside id="drawer" class="drawer" aria-label="Memory and settings" aria-hidden="true" inert>
     <div class="drawer-head">
       <h2>Memory and settings</h2>
-      <button type="button" class="icon-btn" id="closeDrawer" title="Close">✕</button>
+      <button type="button" class="icon-btn" id="closeDrawer" title="Close"><svg><use href="#i-x"/></svg></button>
     </div>
 
-    <section>
+    <section class="panel">
       <h3>Wake word</h3>
-      <label class="row"><input type="checkbox" id="wakeOn"> Only respond after the wake word in Continuous mode</label>
-      <input type="text" id="wakePhrase" value="hey assistant" aria-label="Wake word">
+      <label class="switch-row">
+        <span>
+          <strong>Require wake word</strong>
+          <small>In Continuous mode, only respond after it</small>
+        </span>
+        <input type="checkbox" id="wakeOn" class="switch">
+      </label>
+      <input type="text" id="wakePhrase" class="field" value="hey assistant" aria-label="Wake word">
     </section>
 
-    <section>
-      <h3>What I've learned about you</h3>
+    <section class="panel">
+      <h3>What I know about you</h3>
       <ul id="factList" class="facts"></ul>
-      <form id="factForm" class="row">
-        <input type="text" id="factInput" dir="auto" placeholder="Add something to remember">
-        <button type="submit">Add</button>
+      <form id="factForm" class="inline-form">
+        <input type="text" id="factInput" class="field" dir="auto" placeholder="Add something to remember">
+        <button type="submit" class="btn">Add</button>
       </form>
     </section>
 
-    <section>
+    <section class="panel">
       <h3>Learned answers</h3>
       <p class="muted" id="exampleCount"></p>
-      <p class="muted">Press <b>Good answer</b> or <b>Correct</b> under a reply. I follow these on similar questions.</p>
-      <div class="row wrap">
-        <button type="button" id="exportBtn">Download fine-tuning data</button>
-        <button type="button" id="resetBtn">New conversation</button>
-        <button type="button" id="clearBtn" class="danger">Erase memory</button>
+      <p class="muted">Use <b>Good answer</b> or <b>Correct</b> under any reply. I follow these on similar questions.</p>
+      <div class="btn-row">
+        <button type="button" class="btn" id="exportBtn">Download tuning data</button>
+        <button type="button" class="btn" id="resetBtn">New conversation</button>
       </div>
-      <p class="muted small">Memory is saved in this browser only.</p>
+      <button type="button" class="btn btn-danger" id="clearBtn">Erase memory</button>
     </section>
   </aside>
 
   <dialog id="codeDialog">
     <form method="dialog" id="codeForm">
+      <div class="welcome-logo small" aria-hidden="true"><svg><use href="#i-wave"/></svg></div>
       <h2>Enter the access code</h2>
       <p class="muted">This assistant is private. Ask its owner for the code.</p>
-      <input type="password" id="codeInput" autocomplete="current-password" required>
+      <input type="password" id="codeInput" class="field" autocomplete="current-password" required>
       <p class="error" id="codeError" hidden>That code didn't work. Try again.</p>
-      <button type="submit" class="primary">Continue</button>
+      <button type="submit" class="btn btn-primary">Continue</button>
     </form>
   </dialog>
 
