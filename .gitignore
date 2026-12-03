@@ -12,3 +12,5 @@ data/
 
 # offline speech models (large downloads)
 models/
+
+.vercel

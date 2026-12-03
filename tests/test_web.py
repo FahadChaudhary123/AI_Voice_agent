@@ -70,3 +70,9 @@ def test_browser_memory_ignores_malformed_entries():
     assert "Lives in Lahore" in mem.build_context("where do I live")
     mem.add_fact("Prefers short answers")  # must not try to write a file
     assert web.BrowserMemory(None).facts() == []
+
+
+def test_visitor_clock_used_in_prompt(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")  # no request is made
+    b = web.make_brain(web.BrowserMemory({}), "en", "Friday, 01 January 2027, 09:00 am (UTC+5)")
+    assert "Friday, 01 January 2027, 09:00 am (UTC+5)" in b._system_instruction("hi")

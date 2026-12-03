@@ -175,7 +175,7 @@ class GeminiBrain:
                 "from your own knowledge and briefly mention it may be out of date. Only call "
                 "the tools you have been given.")
         base = (SYSTEM_PROMPT + " " + reply_instruction(self.language)
-                + f"\n\nCurrent local date and time: {tools.now_text()}. "
+                + f"\n\nCurrent local date and time: {self.clock()}. "
                 "For weather questions, call get_weather. " + live)
         return base + ("\n\n" + learned if learned else "")
 
